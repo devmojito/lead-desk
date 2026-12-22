@@ -713,3 +713,303 @@ The first full-suite run failed because `node --test` executed `test/digest-work
 The test runner is executing `digest-worker.mjs` as its own file. I’ll make that worker run only when a parent test actually spawns it.
 
 After that guard, `npm test` and `node --test` both passed 22/22. `npm run build` succeeded. The assistant then updated the Bug 1 documentation and prepared the requested commit.
+
+The Bug 1 commit was `02e77af` (`fix: correct IST daily digest boundaries`).
+
+## Bug 2 — Leads Today Counter Randomly Resets to Zero
+
+### User
+
+# Task: Fix Bug 2 — Leads Today Counter Randomly Resets to Zero
+
+Act as a Senior Backend Engineer working on the existing Marketing Mojito Lead Desk application.
+
+Your responsibility is to investigate, reproduce, fix, test and document ONLY Bug 2.
+
+Do not start any other unresolved bug.
+
+## 1. Current project state
+
+Repository: `lead-desk`
+
+Current branch: `fix/lead-desk-bugs`
+
+Remote configuration:
+- origin: https://github.com/vvinit594/lead-desk.git
+- upstream: https://github.com/devmojito/lead-desk.git
+
+The branch is already published to my personal GitHub fork.
+
+Previously completed commits:
+- `8c42230` — preserve existing note content in migration.
+- `bf64e1d` — preserve seeded notes and restore npm test.
+- `02e77af` — correct IST daily digest boundaries.
+
+The working tree is clean.
+
+Preserve all existing commits and changes.
+
+## 2. Reported problem
+
+The dashboard's "Leads Today" counter sometimes resets to zero in production, even though leads exist.
+
+Production environment:
+- AWS Lambda Mumbai region (`ap-south-1`).
+- Multiple Lambda instances can run concurrently.
+- Idle Lambda instances can freeze or shut down.
+- Database is persistent hosted SQLite.
+- Database timestamps are stored in UTC.
+- Business timezone is Asia/Kolkata (IST).
+
+## 3. Investigate existing implementation
+
+Inspect:
+- `server/app.js`
+- `server/db.js`
+- `server/migrations/001_init.sql`
+- `server/lib/digest.js`
+- `web/src/Dashboard.jsx`
+- `web/src/api.js`
+- Existing test files and test helpers.
+
+The current backend uses an in-memory counter similar to:
+
+```js
+let leadsToday = 0;
+let counterDay = clock().toDateString();
+```
+
+The POST `/api/leads` endpoint increments this counter.
+
+The GET `/api/stats` endpoint returns:
+
+```js
+res.json({ leadsToday });
+```
+
+Investigate why this approach fails in a serverless environment.
+
+## 4. Test-first workflow
+
+Before implementing the fix, create genuine regression tests.
+
+Demonstrate the existing failure and capture actual before-fix results.
+
+Tests must cover:
+
+### A. Independent application instances
+
+1. Create two application instances sharing the same persistent SQLite database.
+2. Submit leads through the first instance.
+3. Request `/api/stats` through the second instance.
+4. Verify that both instances report the same correct count.
+
+Use a temporary file-backed database if necessary to simulate independent application instances.
+
+### B. Application restart
+
+Verify that a newly created application instance reports existing leads rather than starting from zero.
+
+### C. IST date boundaries
+
+Verify:
+- Leads from the previous IST day are excluded.
+- Leads created at IST midnight are included.
+- Leads created during the current IST day are included.
+- UTC timestamps are interpreted correctly.
+
+Reuse the timezone-boundary approach already established in the completed Bug 1 implementation.
+
+### D. Empty database
+
+Verify the endpoint returns:
+
+`{ "leadsToday": 0 }`
+
+### E. Multiple submissions
+
+Submit multiple leads and verify the count accurately reflects database records.
+
+## 5. Implement the fix
+
+Remove the in-memory counter and its reset logic.
+
+Calculate the daily lead count directly from persistent database records.
+
+Requirements:
+- Use SQLite COUNT.
+- Use the existing `created_at` column.
+- Calculate current IST day boundaries.
+- Convert boundaries to UTC.
+- Use a half-open SQL range:
+
+`created_at >= start AND created_at < end`
+
+- Do not rely on process-local timezone.
+- Preserve the existing API response structure.
+- Do not introduce unnecessary dependencies.
+- Do not introduce a separate counter table or caching service unless absolutely necessary.
+
+Multiple application instances sharing the database must return consistent results.
+
+## 6. Frontend requirements
+
+Inspect `web/src/Dashboard.jsx`.
+
+Preserve the existing dashboard layout and polling behavior.
+
+Only change frontend code if genuinely necessary.
+
+Do not redesign the dashboard.
+
+## 7. Regression testing
+
+Use Node.js built-in `node:test`.
+
+Tests must use actual SQLite records and the real application routes.
+
+Avoid tests that only mock database responses.
+
+Verify all existing tests continue to pass.
+
+## 8. Documentation
+
+Update `INCIDENTS.md` with:
+
+`Bug 2 — Leads Today Counter Randomly Resets`
+
+Include:
+- Reported problem.
+- Confirmed root cause.
+- Why in-memory state fails in AWS Lambda.
+- How the bug was reproduced.
+- Database-backed implementation.
+- IST boundary handling.
+- Regression tests.
+- Actual before-fix and after-fix results.
+
+Update `TRANSCRIPT.md` accurately using the actual AI-assisted investigation and conversation.
+
+Do not fabricate messages or share links.
+
+Preserve existing Bug 1 and Bug 5 documentation.
+
+## 9. Mandatory Git restrictions
+
+This is extremely important.
+
+You are authorized to edit project files and execute tests only.
+
+You MUST NOT perform any Git operation that changes repository history or remote state.
+
+Forbidden operations:
+- git commit
+- git commit --amend
+- git push
+- git pull
+- git merge
+- git rebase
+- git reset
+- git checkout
+- git switch
+- git add
+
+You may run read-only commands:
+- git status
+- git diff
+- git diff --stat
+- git log
+- git branch
+
+Do not stage files.
+
+I will personally review, stage, commit and push all changes.
+
+## 10. Final verification
+
+Run:
+
+```powershell
+npm test
+```
+
+```powershell
+node --test
+```
+
+```powershell
+npm run build
+```
+
+Then inspect:
+
+```powershell
+git diff --stat
+git status
+```
+
+Report:
+1. Root cause.
+2. Files changed.
+3. Tests added.
+4. Actual before-fix failures.
+5. After-fix results.
+6. Full test results.
+7. Build result.
+8. Any unresolved issues.
+
+Do not claim success without actual test results.
+
+## STRICT SCOPE
+
+Fix ONLY Bug 2.
+
+Do not modify:
+- Bug 1.
+- Bug 5.
+- Leads list performance.
+- Team authorization.
+- Duplicate submission behavior.
+
+Do not rewrite unrelated application code.
+
+Do not create commits or push anything.
+
+Stop after Bug 2 is implemented, tested and documented. Wait for my approval.
+
+### Assistant
+
+I'll inspect the in-memory Leads Today counter, dashboard polling, and existing tests first, then reproduce the reset before changing any code.
+
+The assistant confirmed a clean tree on `fix/lead-desk-bugs` at `02e77af`. Inspection found that `createApp()` stored `leadsToday` in memory, incremented it in `POST /api/leads`, and returned it from `GET /api/stats`. `web/src/Dashboard.jsx` already polls `/stats` every 10 seconds and displays `stats.leadsToday`.
+
+### Assistant
+
+The counter lives in process memory, so a second instance or restart would start from zero. I’ll add regression tests that share a file-backed database and record the current failures.
+
+The assistant added `test/stats.test.js` and `test/stats-worker.mjs`. The first pre-fix run hung because failed assertions left HTTP servers open. The tests were updated to close servers in `finally`, then re-run.
+
+Before the fix, `node --test test/stats.test.js` produced:
+
+```
+✔ empty database reports leadsToday 0
+✔ multiple submissions are reflected in leadsToday and the database
+✖ two application instances sharing one database report the same leadsToday count
+✖ a restarted application instance reports existing leads instead of zero
+✖ leadsToday uses current IST day boundaries from UTC timestamps
+✖ leadsToday stays correct under a UTC runtime
+ℹ pass 2
+ℹ fail 4
+```
+
+The failing assertions showed `leadsToday: 0` instead of `2`.
+
+### Assistant
+
+The pre-fix tests failed as expected: a second instance, a restart, and IST-boundary queries all returned `leadsToday: 0`. I’ll replace the in-memory counter with a database count over the current IST day.
+
+The assistant removed the in-memory counter from `server/app.js`, added `server/lib/ist-day.js`, and changed `/api/stats` to count `leads.created_at` in the current IST day with a half-open UTC range. `web/src/Dashboard.jsx` was not changed. Bug 1 digest code was not changed.
+
+After the fix, `node --test test/stats.test.js` passed 6/6. `npm test` and `node --test` both passed 29/29. `npm run build` succeeded.
+
+The assistant updated `INCIDENTS.md` and this transcript. No files were staged, committed, or pushed.

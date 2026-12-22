@@ -1,5 +1,110 @@
 # Incidents
 
+## Bug 2 — Leads Today Counter Randomly Resets
+
+### Reported problem
+
+The dashboard's "Leads Today" counter sometimes resets to zero in production even though leads exist. Production runs multiple AWS Lambda instances in Mumbai. Idle instances can freeze or shut down. The database is persistent hosted SQLite, timestamps are stored in UTC, and the business timezone is Asia/Kolkata.
+
+### Confirmed root cause
+
+`createApp()` kept the daily count in process memory:
+
+```js
+let leadsToday = 0;
+let counterDay = clock().toDateString();
+```
+
+`POST /api/leads` incremented that variable. `GET /api/stats` returned it. The counter was never read from the `leads` table.
+
+`clock().toDateString()` also used the process local timezone, so a UTC Lambda would roll the in-memory day at UTC midnight rather than IST midnight.
+
+### Why in-memory state fails in AWS Lambda
+
+Each Lambda instance has its own memory. A lead submitted to instance A increments only A's counter. A later `/api/stats` request can land on instance B, which still has `leadsToday = 0`. When an idle instance freezes or is replaced, the new instance starts at zero even though the shared database still contains the day's leads.
+
+### How the bug was reproduced
+
+Regression tests started real Express apps against SQLite:
+
+1. Two instances shared one temporary file-backed database. Two leads were posted through the first instance. The first instance could report a count, but the second instance returned `{ "leadsToday": 0 }`.
+2. After the first instance was closed, a new instance opened the same database and again returned `{ "leadsToday": 0 }`.
+3. Four leads were inserted with UTC timestamps around the current IST day. `/api/stats` still returned 0 because it ignored the table.
+
+### Database-backed implementation
+
+The in-memory counter and reset logic were removed. `GET /api/stats` now runs:
+
+```sql
+SELECT COUNT(*) AS leadsToday
+FROM leads
+WHERE created_at >= ? AND created_at < ?
+```
+
+The API response remains `{ leadsToday }`. `web/src/Dashboard.jsx` was left unchanged, including its 10-second polling.
+
+### IST boundary handling
+
+The current IST calendar date is taken with `Asia/Kolkata`. Start is that date at `00:00:00.000+05:30`, and end is the next IST midnight. Those instants are converted to UTC ISO strings before the SQL comparison. India does not observe DST, so the fixed `+05:30` offset is valid. The query does not use the process local timezone.
+
+For `2026-12-22T03:30:00.000Z` (9:00 AM IST on 22 December):
+
+- previous IST day `2026-12-21T18:29:59.999Z` is excluded
+- IST midnight `2026-12-21T18:30:00.000Z` is included
+- later the same IST day is included
+- next IST midnight `2026-12-22T18:30:00.000Z` is excluded
+
+### Regression tests
+
+`test/stats.test.js` uses real application routes and SQLite records:
+
+- `empty database reports leadsToday 0`
+- `multiple submissions are reflected in leadsToday and the database`
+- `two application instances sharing one database report the same leadsToday count`
+- `a restarted application instance reports existing leads instead of zero`
+- `leadsToday uses current IST day boundaries from UTC timestamps`
+- `leadsToday stays correct under a UTC runtime`
+
+### Actual before-fix and after-fix results
+
+Before the fix, `node --test test/stats.test.js` produced:
+
+```
+✔ empty database reports leadsToday 0
+✔ multiple submissions are reflected in leadsToday and the database
+✖ two application instances sharing one database report the same leadsToday count
+✖ a restarted application instance reports existing leads instead of zero
+✖ leadsToday uses current IST day boundaries from UTC timestamps
+✖ leadsToday stays correct under a UTC runtime
+ℹ tests 6
+ℹ pass 2
+ℹ fail 4
+```
+
+Each failing assertion was:
+
+```
++   leadsToday: 0
+-   leadsToday: 2
+```
+
+After the fix, `node --test test/stats.test.js` passed 6/6.
+
+Full suite `npm test` and `node --test`:
+
+```
+ℹ tests 29
+ℹ pass 29
+ℹ fail 0
+```
+
+`npm run build` succeeded:
+
+```
+✓ 34 modules transformed.
+✓ built in 3.06s
+```
+
 ## Bug 1 — Daily Digest Missing Late-Night Leads
 
 ### Reported issue
