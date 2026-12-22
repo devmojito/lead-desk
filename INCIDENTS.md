@@ -46,3 +46,32 @@ This ensures the digest window uses the correct IST boundaries regardless of the
 - `digest includes leads across the full IST day`
 
 The tests verify both the beginning and end of the IST day, including the leads present in the generated email digest.
+
+## Issue #5: Existing notes appear empty after database migration
+
+### How I found it
+I inspected the notes-related migrations and the API endpoint that retrieves notes for a lead.
+
+Migration `002_notes.sql` originally stored note text in the `body` column. Migration `003_notes_content.sql` introduced a new `content` column, while the API started reading note text from that column.
+
+I created a regression test that simulated an existing database containing a note stored in `body`, then applied migrations 003 and 004. The test failed after migration 003 because the existing note's `content` value was `NULL`.
+
+### Root cause
+Migration `003_notes_content.sql` contained:
+
+`UPDATE notes SET content = body WHERE content IS NOT NULL;`
+
+Newly added `content` values are `NULL` for existing records. Therefore, the condition matched no existing notes, and their original text was never copied into the new column.
+
+### Fix
+Added a new migration, `004_backfill_note_content.sql`, instead of modifying migration 003, since migration 003 had already been applied in production.
+
+The new migration runs:
+
+`UPDATE notes SET content = body WHERE content IS NULL;`
+
+This copies the original note text into `content` for existing records without overwriting notes that already have content.
+
+### Tests
+- Added `notes migration preserves existing note content`, which creates a legacy note using the original schema, applies migrations 003 and 004, and verifies that the original text is preserved.
+- Verified that the complete test suite passes using `npm test` with the server timezone set to UTC.

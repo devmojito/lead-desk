@@ -3,6 +3,11 @@ import assert from 'node:assert/strict';
 import { startTestServer, addUser } from './helpers.js';
 import { digestWindow } from '../server/lib/digest.js';
 import { runDigest } from '../server/lib/digest.js';
+import { migrate } from '../server/db.js';
+import { mkdtempSync, rmSync, copyFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openDb } from '../server/db.js';
 
 test('health check responds', async () => {
   const t = await startTestServer();
@@ -146,4 +151,52 @@ test('digest includes leads across the full IST day', async () => {
   assert.match(sentMessage.body, /Early Morning Lead/);
   assert.match(sentMessage.body, /Late Night Lead/);
   await t.close();
+});
+
+test('notes migration preserves existing note content', () => {
+  const migrationDir = mkdtempSync(join(tmpdir(), 'lead-desk-migrations-'));
+  const migrationsPath = new URL('../server/migrations/', import.meta.url);
+
+  try {
+    for (const file of ['001_init.sql', '002_notes.sql']) {
+      copyFileSync(new URL(file, migrationsPath), join(migrationDir, file));
+    }
+
+    const db = openDb(':memory:');
+    migrate(db, migrationDir);
+
+    addUser(db, { id: 1, role: 'admin', team: 'sales' });
+
+    const lead = db.prepare(`
+      INSERT INTO leads (name, email, message)
+      VALUES (?, ?, ?)
+    `).run('Test Lead', 'lead@test.com', 'Hello');
+
+    db.prepare(`
+      INSERT INTO notes (lead_id, author_id, body)
+      VALUES (?, ?, ?)
+    `).run(lead.lastInsertRowid, 1, 'Original note before migration');
+
+    copyFileSync(
+      new URL('003_notes_content.sql', migrationsPath),
+      join(migrationDir, '003_notes_content.sql'),
+    );
+
+    migrate(db, migrationDir);
+
+    copyFileSync(
+      new URL('004_backfill_note_content.sql', migrationsPath),
+      join(migrationDir, '004_backfill_note_content.sql'),
+    );
+
+    migrate(db, migrationDir);
+
+    const note = db.prepare('SELECT body, content FROM notes WHERE id = 1').get();
+
+    assert.equal(note.content, 'Original note before migration');
+
+    db.close();
+  } finally {
+    rmSync(migrationDir, { recursive: true, force: true });
+  }
 });
