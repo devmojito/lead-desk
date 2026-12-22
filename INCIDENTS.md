@@ -1,5 +1,131 @@
 # Incidents
 
+## Bug 1 — Daily Digest Missing Late-Night Leads
+
+### Reported issue
+
+Leads submitted late at night sometimes do not appear in the next morning's daily digest. The scheduler calls `POST /api/internal/digest` at 9:00 AM IST, and the digest should summarize the previous Asia/Kolkata calendar day. Database timestamps are stored in UTC. Production runs on AWS Lambda in `ap-south-1`.
+
+Example requirement: a lead submitted on 21 December at 11:45 PM IST must appear in the digest generated on 22 December at 9:00 AM IST.
+
+### Root cause confirmed through investigation
+
+`digestWindow()` selected yesterday's date with a UTC calculation, then built the start bound with:
+
+```js
+const start = new Date(`${ymd}T00:00:00`);
+```
+
+A date-time string without an offset is interpreted in the process local timezone. The end bound used `+05:30` and was therefore already an IST instant. The two bounds were inconsistent, and the start bound changed with the machine timezone.
+
+The code comment assumed the Mumbai region meant local midnight was IST midnight. AWS Lambda uses UTC unless `TZ` is set, so production did not match that assumption.
+
+This development machine is `Asia/Calcutta`, so the old start bound happened to be correct here. That is why the bug had to be reproduced under `TZ=UTC`.
+
+### Exact problematic behavior
+
+For a digest run at `2026-12-22T03:30:00.000Z` (9:00 AM IST on 22 December):
+
+| Runtime | start | end |
+|---|---|---|
+| Asia/Kolkata | `2026-12-20T18:30:00.000Z` | `2026-12-21T18:29:59.999Z` |
+| UTC | `2026-12-21T00:00:00.000Z` | `2026-12-21T18:29:59.999Z` |
+
+On UTC, the window began at 05:30 IST on 21 December instead of 00:00 IST. Leads created from 00:00 IST through 05:29 IST were stored on the previous UTC evening and were excluded.
+
+A probe with real database rows under `TZ=UTC` returned only `morning-ist` and `late-ist`. The `early-ist` lead at `2026-12-20T18:45:00.000Z` (21 December 00:15 IST) was missing. The same probe on the IST machine included all three leads from 21 December.
+
+The 11:45 PM IST example (`2026-12-21T18:15:00.000Z`) was still inside the old UTC window, because the end bound was already IST-based. The confirmed production defect is the timezone-dependent start bound, which drops overnight IST leads after midnight.
+
+### IST and UTC boundary explanation
+
+The previous IST day for a 22 December 09:00 IST digest is 21 December 2026.
+
+- Start: 21 December 00:00:00.000 IST = `2026-12-20T18:30:00.000Z`
+- End: 22 December 00:00:00.000 IST = `2026-12-21T18:30:00.000Z`
+
+The query should keep rows where `created_at >= start AND created_at < end`.
+
+India Standard Time is UTC+05:30 all year and does not observe daylight saving time, so converting Asia/Kolkata midnights with a fixed `+05:30` offset is valid.
+
+### Fix implemented
+
+`server/lib/digest.js` now:
+
+- Selects the previous calendar date in `Asia/Kolkata` with `Intl.DateTimeFormat`.
+- Builds start and end as IST midnights using `+05:30`, then compares UTC ISO timestamps.
+- Uses `created_at >= start AND created_at < end`.
+- Leaves the digest API response, email subject, and body format unchanged.
+
+The calculation no longer uses the process local timezone.
+
+### Regression tests
+
+`test/digest.test.js` inserts real lead rows and runs the digest in a child process. The child process is started with `TZ=UTC` so the tests reproduce the Lambda runtime even on an IST machine.
+
+- `digest window uses the previous IST calendar day and UTC boundaries`
+- `digest window is the same in UTC and IST runtimes`
+- `late-night 11:45 PM IST lead is included in the next morning digest`
+- `lead at 12:00 AM IST on the following day is excluded from the previous digest`
+- `IST midnight lead at the start of the previous day is included under a UTC runtime`
+- `digest includes every lead stored during the previous IST day`
+- `empty digest reports the previous IST date and a zero count`
+- `POST /api/internal/digest returns the previous IST date and lead count`
+
+### Actual before/after test results
+
+Before the fix, `node --test test/digest.test.js` produced:
+
+```
+✖ digest window uses the previous IST calendar day and UTC boundaries
+✖ digest window is the same in UTC and IST runtimes
+✔ late-night 11:45 PM IST lead is included in the next morning digest
+✔ lead at 12:00 AM IST on the following day is excluded from the previous digest
+✖ IST midnight lead at the start of the previous day is included under a UTC runtime
+✖ digest includes every lead stored during the previous IST day
+✔ empty digest reports the previous IST date and a zero count
+✔ POST /api/internal/digest returns the previous IST date and lead count
+ℹ tests 8
+ℹ pass 4
+ℹ fail 4
+```
+
+The UTC start-bound failure was:
+
+```
++ '2026-12-21T00:00:00.000Z'
+- '2026-12-20T18:30:00.000Z'
+```
+
+The overnight inclusion failure was:
+
+```
+0 !== 2
+```
+
+The multiple-lead failure was:
+
+```
+2 !== 3
+```
+
+After the fix, `node --test test/digest.test.js` passed 8/8.
+
+Full suite `npm test` and `node --test`:
+
+```
+ℹ tests 22
+ℹ pass 22
+ℹ fail 0
+```
+
+`npm run build` succeeded:
+
+```
+✓ 34 modules transformed.
+✓ built in 1.78s
+```
+
 ## Bug 5 — Existing Lead Notes Disappear After Migration
 
 ### Reported issue

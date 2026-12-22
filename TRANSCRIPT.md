@@ -447,3 +447,269 @@ Final verification:
 - `npm run build`: succeeded
 
 The assistant updated `INCIDENTS.md` and this transcript, then prepared a separate follow-up commit without amending `8c42230`.
+
+The follow-up commit was `bf64e1d` (`fix: preserve notes in seeded database and restore npm test`).
+
+## Bug 1 — Daily Digest Missing Late-Night Leads
+
+### User
+
+# Task: Fix Bug 1 — Daily Digest Missing Late-Night Leads
+
+Act as a Senior Backend Engineer working on the existing Marketing Mojito Lead Desk application.
+
+You must investigate, reproduce, fix, test, and document ONLY Bug 1.
+
+Do not start or modify the other unresolved bugs.
+
+## 1. Current Git state
+
+Repository: `lead-desk`
+
+Current branch: `fix/lead-desk-bugs`
+
+Completed commits:
+- `8c42230` — fix: preserve existing note content in migration
+- `bf64e1d` — fix: preserve notes in seeded database and restore npm test
+
+The working tree is clean.
+
+Preserve all existing work and commits.
+
+## 2. Reported problem
+
+Leads submitted late at night sometimes do not appear in the next morning's daily digest.
+
+Production context:
+- AWS Lambda region: Mumbai (`ap-south-1`).
+- Business timezone: Asia/Kolkata (IST, UTC+05:30).
+- Database timestamps are stored in UTC.
+- Daily scheduler calls `POST /api/internal/digest` at 9:00 AM IST.
+- Digest should summarize the previous IST calendar day.
+
+Example:
+
+A lead submitted on December 21 at 11:45 PM IST must appear in the digest generated on December 22 at 9:00 AM IST.
+
+## 3. Investigate the existing implementation
+
+Inspect:
+- `server/lib/digest.js`
+- `server/app.js`
+- `server/db.js`
+- `test/helpers.js`
+- Existing test files.
+
+Current digest implementation includes:
+
+```js
+const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+
+export function digestWindow(now = new Date()) {
+  const ymd = new Date(
+    now.getTime() - 24 * 60 * 60 * 1000 + IST_OFFSET_MS
+  ).toISOString().slice(0, 10);
+
+  const start = new Date(`${ymd}T00:00:00`);
+  const end = new Date(`${ymd}T23:59:59.999+05:30`);
+
+  return { ymd, start, end };
+}
+```
+
+Investigate whether this implementation can produce incorrect boundaries depending on the runtime timezone.
+
+Do not assume that the identified inconsistency is automatically the only production root cause. Verify the behavior using tests.
+
+## 4. Test-first workflow
+
+Before modifying the implementation:
+
+1. Write regression tests for the daily digest.
+2. Reproduce the reported late-night lead problem.
+3. Verify the previous IST calendar day is selected correctly.
+4. Verify UTC timestamp boundaries.
+5. Demonstrate that a lead at 11:45 PM IST is included.
+6. Verify that a lead at 12:00 AM IST on the following day is excluded from the previous day's digest.
+7. Verify that the digest runs correctly with a UTC-configured runtime, not just an IST-configured machine.
+8. Verify that the correct digest date and lead count are returned.
+
+Use the existing Node.js test runner.
+
+The tests must validate actual database records and digest behavior, not just hardcoded expected values.
+
+Run the new tests before applying the fix and record the actual failures.
+
+## 5. Implement the fix
+
+Correct the IST date-boundary calculation.
+
+Requirements:
+- Use Asia/Kolkata business-day boundaries.
+- Convert the boundaries into UTC instants before comparing with database timestamps.
+- Use a consistent inclusive/exclusive range, preferably `created_at >= start AND created_at < end`.
+- Avoid relying on the server's local timezone.
+- Preserve the existing API response structure.
+- Preserve existing email subject and digest body behavior unless a change is necessary.
+- Do not introduce unnecessary dependencies.
+
+If using a fixed IST offset, document why it is valid for this business timezone. Alternatively, use a robust timezone-aware approach if the existing runtime supports it without additional dependencies.
+
+## 6. Regression testing
+
+Add tests covering:
+- Previous IST calendar day selection.
+- 11:45 PM IST lead inclusion.
+- Midnight IST boundary exclusion.
+- Correct UTC conversion.
+- Correct behavior regardless of machine timezone.
+- Empty digest behavior.
+- Multiple leads within the target day.
+
+Ensure the tests genuinely fail against the old implementation for the defect being addressed.
+
+## 7. Documentation
+
+Update `INCIDENTS.md` with:
+
+`Bug 1 — Daily Digest Missing Late-Night Leads`
+
+Include:
+- Reported issue.
+- Root cause confirmed through investigation.
+- Exact problematic behavior.
+- IST and UTC boundary explanation.
+- Fix implemented.
+- Regression tests.
+- Actual before/after test results.
+
+Update `TRANSCRIPT.md` with the actual AI-assisted conversation. Do not invent conversations or share links.
+
+Do not alter the completed Bug 5 documentation unnecessarily.
+
+## 8. Git commit
+
+Once tests pass, create a separate commit:
+
+```powershell
+git add server/lib/digest.js test INCIDENTS.md TRANSCRIPT.md
+git commit -m "fix: correct IST daily digest boundaries"
+```
+
+Stage only relevant changed files if additional test files are created.
+
+Do not push to GitHub.
+
+## 9. Final verification
+
+Run:
+
+```powershell
+npm test
+```
+
+```powershell
+node --test
+```
+
+```powershell
+npm run build
+```
+
+Then inspect:
+
+```powershell
+git diff
+git status
+git log -3 --oneline
+```
+
+Report:
+- Root cause.
+- Changed files.
+- Regression tests.
+- Actual before-fix failures.
+- Actual after-fix results.
+- Full test results.
+- Build results.
+- Git commit hash.
+
+## STRICT SCOPE
+
+Fix ONLY Bug 1.
+
+Do not change:
+- Leads Today counter.
+- Leads list performance.
+- Team authorization.
+- Notes migration.
+- Duplicate submission behavior.
+
+Do not rewrite unrelated code.
+
+Do not modify or amend previous commits.
+
+Do not push to GitHub.
+
+Stop after Bug 1 is implemented, tested, documented and committed. Wait for my approval before starting Bug 2.
+
+### Assistant
+
+I'll inspect the digest window, API route, and existing tests first, then reproduce the late-night IST boundary bug before changing any code.
+
+The assistant confirmed the branch was `fix/lead-desk-bugs` with a clean tree at `bf64e1d`. The machine timezone was `Asia/Calcutta`. Inspection found that `digestWindow()` built `start` with `new Date(\`${ymd}T00:00:00\`)`, which uses the process local timezone, while `end` used `+05:30`.
+
+A local IST probe for `2026-12-22T03:30:00.000Z` returned:
+
+```
+start: 2026-12-20T18:30:00.000Z
+end: 2026-12-21T18:29:59.999Z
+```
+
+The same probe with `TZ=UTC` returned:
+
+```
+start: 2026-12-21T00:00:00.000Z
+end: 2026-12-21T18:29:59.999Z
+late 23:45 IST included true
+early 00:15 IST included false
+```
+
+A database probe under `TZ=UTC` included `morning-ist` and `late-ist`, and omitted `early-ist` at `2026-12-20T18:45:00.000Z`.
+
+### Assistant
+
+On this IST machine the old window looks correct, but under UTC the start shifts to `2026-12-21T00:00:00.000Z` and early-IST leads drop out. I’ll write regression tests that force a UTC runtime, then record the failures before changing the digest code.
+
+The assistant added `test/digest.test.js` and `test/digest-worker.mjs`, then ran `node --test test/digest.test.js` before changing `server/lib/digest.js`.
+
+```
+✖ digest window uses the previous IST calendar day and UTC boundaries
+✖ digest window is the same in UTC and IST runtimes
+✔ late-night 11:45 PM IST lead is included in the next morning digest
+✔ lead at 12:00 AM IST on the following day is excluded from the previous digest
+✖ IST midnight lead at the start of the previous day is included under a UTC runtime
+✖ digest includes every lead stored during the previous IST day
+✔ empty digest reports the previous IST date and a zero count
+✔ POST /api/internal/digest returns the previous IST date and lead count
+ℹ pass 4
+ℹ fail 4
+```
+
+The UTC start assertion failed with actual `2026-12-21T00:00:00.000Z` and expected `2026-12-20T18:30:00.000Z`.
+
+### Assistant
+
+The pre-fix tests failed on the UTC start boundary: overnight IST leads were dropped, while the 11:45 PM example still happened to be included. I’ll correct the IST window next and switch the query to an exclusive end.
+
+The assistant updated `server/lib/digest.js` to select the previous `Asia/Kolkata` date, convert IST midnights to UTC instants, and query `created_at >= start AND created_at < end`.
+
+`node --test test/digest.test.js` then passed 8/8.
+
+The first full-suite run failed because `node --test` executed `test/digest-worker.mjs` with no input. The worker was changed to run only when `DIGEST_WORKER_INPUT` is set.
+
+### Assistant
+
+The test runner is executing `digest-worker.mjs` as its own file. I’ll make that worker run only when a parent test actually spawns it.
+
+After that guard, `npm test` and `node --test` both passed 22/22. `npm run build` succeeded. The assistant then updated the Bug 1 documentation and prepared the requested commit.
