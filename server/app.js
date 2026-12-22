@@ -9,9 +9,6 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
   const app = express();
   app.use(express.json());
 
-  // Counter for the dashboard. Reset when the day changes.
-  let leadsToday = 0;
-  let counterDay = clock().toDateString();
 
   function currentUser(req) {
     const id = Number(req.get('x-user-id'));
@@ -33,49 +30,126 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
   });
 
   // Public enquiry form.
+    // Public enquiry form.
   app.post('/api/leads', async (req, res) => {
     const { name, email, phone, message, team, submission_id } = req.body ?? {};
+
     if (!name?.trim() || !email?.includes('@') || !message?.trim()) {
-      return res.status(400).json({ error: 'Name, a valid email and a message are required' });
+      return res.status(400).json({
+        error: 'Name, a valid email and a message are required',
+      });
     }
+
     const leadTeam = TEAMS.includes(team) ? team : 'sales';
+    const submissionId = typeof submission_id === 'string'
+      ? submission_id.trim()
+      : '';
+
+    let leadId;
+    let isDuplicate = false;
+
+    try {
+      db.exec('BEGIN IMMEDIATE');
+
+      if (submissionId) {
+        const existing = db.prepare(`
+          SELECT lead_id
+          FROM lead_submissions
+          WHERE submission_id = ?
+        `).get(submissionId);
+
+        if (existing) {
+          leadId = existing.lead_id;
+          isDuplicate = true;
+        }
+      }
+
+      if (!isDuplicate) {
+        const result = db.prepare(`
+          INSERT INTO leads
+            (name, email, phone, message, team, submission_id)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `).run(
+          name.trim(),
+          email.trim(),
+          phone ?? null,
+          message.trim(),
+          leadTeam,
+          submissionId || null,
+        );
+
+        leadId = Number(result.lastInsertRowid);
+
+        if (submissionId) {
+          db.prepare(`
+            INSERT INTO lead_submissions (submission_id, lead_id)
+            VALUES (?, ?)
+          `).run(submissionId, leadId);
+        }
+      }
+
+      db.exec('COMMIT');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // Transaction may already have been rolled back.
+      }
+
+      throw err;
+    }
+
+    if (isDuplicate) {
+      return res.status(200).json({ id: Number(leadId) });
+    }
 
     await mailer.send({
-      to: email,
+      to: email.trim(),
       subject: 'Thanks for your enquiry',
       body: `Hi ${name.trim()}, thanks for getting in touch. Our ${leadTeam} team will reply shortly.`,
     });
 
-    const result = db
-      .prepare('INSERT INTO leads (name, email, phone, message, team, submission_id) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(name.trim(), email.trim(), phone ?? null, message.trim(), leadTeam, submission_id ?? null);
-
-    if (clock().toDateString() !== counterDay) {
-      counterDay = clock().toDateString();
-      leadsToday = 0;
-    }
-    leadsToday += 1;
-
-    res.status(201).json({ id: Number(result.lastInsertRowid) });
+    res.status(201).json({ id: Number(leadId) });
   });
 
-  app.get('/api/stats', (req, res) => {
-    res.json({ leadsToday });
-  });
+app.get('/api/stats', (req, res) => {
+  const now = clock();
+  const todayIST = new Date(now.getTime() + 5.5 * 60 * 60 * 1000)
+    .toISOString()
+    .slice(0, 10);
 
-  app.get('/api/leads', requireUser, (req, res) => {
+  const start = new Date(`${todayIST}T00:00:00+05:30`).toISOString();
+  const end = new Date(`${todayIST}T23:59:59.999+05:30`).toISOString();
+
+  const { count } = db.prepare(`
+    SELECT COUNT(*) AS count
+    FROM leads
+    WHERE created_at >= ? AND created_at <= ?
+  `).get(start, end);
+
+  res.json({ leadsToday: count });
+});
+
+   app.get('/api/leads', requireUser, (req, res) => {
     const scope = leadScope(req.user);
-    const leads = db
-      .prepare(`SELECT * FROM leads WHERE ${scope.where} ORDER BY created_at DESC`)
-      .all(...scope.params);
 
-    const rows = leads.map((lead) => {
-      const owner = lead.owner_id ? db.prepare('SELECT name FROM users WHERE id = ?').get(lead.owner_id) : null;
-      const { count } = db.prepare('SELECT COUNT(*) AS count FROM notes WHERE lead_id = ?').get(lead.id);
-      return { ...lead, owner_name: owner?.name ?? null, notes_count: count };
-    });
+    const leads = db.prepare(`
+      SELECT
+        leads.*,
+        users.name AS owner_name,
+        COALESCE(note_counts.count, 0) AS notes_count
+      FROM leads
+      LEFT JOIN users ON users.id = leads.owner_id
+      LEFT JOIN (
+        SELECT lead_id, COUNT(*) AS count
+        FROM notes
+        GROUP BY lead_id
+      ) AS note_counts ON note_counts.lead_id = leads.id
+      WHERE ${scope.where}
+      ORDER BY leads.created_at DESC
+    `).all(...scope.params);
 
-    res.json(rows);
+    res.json(leads);
   });
 
   app.get('/api/leads/:id', requireUser, (req, res) => {
