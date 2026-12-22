@@ -1,0 +1,5 @@
+
+-- Copy existing note content into the new content column.
+UPDATE notes
+SET content = body
+WHERE content IS NULL;
