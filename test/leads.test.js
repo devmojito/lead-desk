@@ -38,3 +38,48 @@ test('admin can list leads', async () => {
   assert.equal(res.body.length, 1);
   await t.close();
 });
+
+test('stats includes leads already in the database today', async () => {
+  const t = await startTestServer();
+
+  t.db.prepare(`
+    INSERT INTO leads (name, email, message)
+    VALUES (?, ?, ?)
+  `).run('A', 'a@test.com', 'Hello');
+
+  t.db.prepare(`
+    INSERT INTO leads (name, email, message)
+    VALUES (?, ?, ?)
+  `).run('B', 'b@test.com', 'Hello');
+
+  const res = await t.request('/api/stats');
+
+  assert.deepEqual(res.body, { leadsToday: 2 });
+
+  await t.close();
+});
+
+test('stats counts only leads created today in IST', async () => {
+  const fixedNow = new Date('2026-12-22T10:00:00.000Z');
+  const t = await startTestServer({ clock: () => fixedNow });
+
+  const insertLead = t.db.prepare(`
+    INSERT INTO leads (name, email, message, created_at)
+    VALUES (?, ?, ?, ?)
+  `);
+
+  // Yesterday in IST
+  insertLead.run('Yesterday', 'y@test.com', 'Hello', '2026-12-21T18:29:59.000Z');
+
+  // Today in IST
+  insertLead.run('Today', 't@test.com', 'Hello', '2026-12-21T18:30:00.000Z');
+
+  // Future in IST
+  insertLead.run('Future', 'f@test.com', 'Hello', '2026-12-22T10:00:01.000Z');
+
+  const res = await t.request('/api/stats');
+
+  assert.deepEqual(res.body, { leadsToday: 1 });
+
+  await t.close();
+});
