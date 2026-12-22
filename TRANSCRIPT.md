@@ -1013,3 +1013,226 @@ The assistant removed the in-memory counter from `server/app.js`, added `server/
 After the fix, `node --test test/stats.test.js` passed 6/6. `npm test` and `node --test` both passed 29/29. `npm run build` succeeded.
 
 The assistant updated `INCIDENTS.md` and this transcript. No files were staged, committed, or pushed.
+
+## Bug 3 investigation — Leads list is slow with a few hundred leads
+
+### User
+
+We are now working ONLY on Bug 3 of the Marketing Mojito Lead Desk assignment.
+
+BUG 3:
+"The leads list is slow with a few hundred leads."
+
+IMPORTANT WORKING RULES:
+- Investigate Bug 3 only.
+- Do NOT modify any source files yet.
+- Do NOT implement a fix yet.
+- Do NOT stage, commit, push, pull, merge, rebase, reset, checkout, or switch Git branches.
+- Git operations are strictly prohibited. I will handle all Git operations manually.
+- Do not modify or interfere with the completed fixes for Bugs 1, 2, and 5.
+
+CONTEXT:
+- Backend: Node.js + Express.
+- Database: Hosted SQLite.
+- Production environment: AWS Lambda, Mumbai region.
+- Multiple Lambda instances may run concurrently.
+- Each database query takes approximately 10 ms because it is a network round trip.
+- The issue occurs when the leads list contains a few hundred leads.
+
+INITIAL OBSERVATION:
+In server/app.js, GET /api/leads currently:
+1. Fetches all leads using one SQL query.
+2. Iterates over the leads.
+3. Executes an individual query to fetch the owner name for each lead.
+4. Executes another individual query to count notes for each lead.
+
+This appears to be an N+1 query problem, potentially resulting in hundreds of unnecessary database round trips.
+
+YOUR INVESTIGATION TASKS:
+
+1. Inspect the complete GET /api/leads implementation and understand its current behavior.
+
+2. Inspect all database migrations and identify existing indexes on:
+   - leads
+   - leads.owner_id
+   - leads.team
+   - leads.created_at
+   - notes.lead_id
+
+3. Inspect server/lib/access.js and confirm how admin, manager, and member visibility rules are applied.
+
+4. Inspect the frontend leads-list component:
+   - How it fetches leads.
+   - Whether it makes repeated API calls.
+   - Whether rendering or sorting contributes to the slowdown.
+   - Whether it needs all returned fields.
+
+5. Analyze the SQL query count for 50, 100, 200, and 300 leads.
+
+6. Identify the best production-safe optimization while preserving:
+   - Existing API response shape.
+   - owner_name values.
+   - notes_count values.
+   - Existing access-control behavior.
+   - Ordering by created_at DESC.
+   - All existing frontend functionality.
+
+7. Evaluate whether a single SQL query using LEFT JOIN and an aggregated note-count subquery would eliminate the N+1 queries.
+
+8. Evaluate which database indexes would genuinely help. Do not recommend redundant indexes without justification.
+
+9. Propose a regression test that:
+   - Demonstrates the current excessive query behavior or equivalent measurable performance issue.
+   - Verifies the optimized result contains the same lead data, owner names, and note counts.
+   - Covers empty leads and leads with no notes.
+   - Verifies access-control behavior remains unchanged.
+
+10. Explain how to benchmark the existing implementation and compare it with the proposed implementation. Avoid relying only on arbitrary timing thresholds.
+
+OUTPUT REQUIRED:
+
+A. Exact root cause.
+B. Files involved.
+C. Current query pattern and estimated query count.
+D. Recommended optimization.
+E. Proposed indexes with justification.
+F. Regression test strategy.
+G. Potential risks and compatibility concerns.
+
+Do not change any files. Do not perform any Git operations. Stop after providing the investigation report.
+
+### Assistant
+
+I'll inspect the leads-list query path, schema indexes, access rules, and frontend fetch behavior, then report findings without changing any files.
+
+The assistant inspected `server/app.js`, `server/lib/access.js`, migrations `001`–`004`, `web/src/LeadList.jsx`, `web/src/App.jsx`, and confirmed there were no `CREATE INDEX` statements. A read-only in-memory migrate showed `PRAGMA index_list(leads)` and `PRAGMA index_list(notes)` were empty. Query plans scanned `leads` and `notes`.
+
+The investigation report concluded that `GET /api/leads` used N+1 owner and note-count queries, that a `LEFT JOIN` plus grouped note-count subquery would remove those round trips, and that `notes(lead_id)`, `leads(created_at)`, and `leads(team, owner_id, created_at)` should be evaluated with `EXPLAIN QUERY PLAN`. No files were changed.
+
+## Bug 3 implementation
+
+### User
+
+We have completed the investigation for Bug 3. The investigation report has been reviewed and approved.
+
+Now implement Bug 3 only.
+
+BUG 3:
+"The leads list is slow with a few hundred leads."
+
+ROOT CAUSE:
+GET /api/leads in server/app.js has an N+1 database query problem. It performs separate owner lookups and note-count queries for individual leads. In production, each database query takes approximately 10 ms due to hosted SQLite network round trips.
+
+STRICT RULES:
+1. Work ONLY on Bug 3.
+2. Do not modify or regress completed Bugs 1, 2, and 5.
+3. Do not change the existing leadScope() access-control behavior. Bug 4 will be handled separately.
+4. Preserve the existing GET /api/leads response shape and all frontend functionality.
+5. Do not modify unrelated files.
+6. NEVER perform Git-changing operations. Do not stage, commit, push, pull, merge, rebase, reset, checkout, or switch branches. I will handle Git manually.
+7. Do not create a Pull Request.
+
+IMPLEMENTATION:
+
+1. Optimize GET /api/leads in server/app.js.
+
+Replace the per-lead owner and note-count queries with a consolidated SQL query.
+
+Use LEFT JOIN to retrieve owner names and a grouped notes-count subquery to retrieve note counts.
+
+Preserve:
+- SELECT leads.* columns.
+- owner_name, including null for unassigned leads.
+- notes_count, including zero for leads without notes.
+- Existing leadScope() filtering and parameters.
+- ORDER BY leads.created_at DESC.
+- Existing JSON response structure.
+
+2. DATABASE INDEXES:
+
+Create a new forward migration, numbered 005.
+
+Do not edit migrations 001, 002, 003, or 004.
+
+Add indexes only where justified by the actual query plans:
+- notes(lead_id) is a strong candidate.
+- Evaluate leads(created_at) and leads(team, owner_id, created_at) using EXPLAIN QUERY PLAN.
+
+Avoid redundant indexes.
+
+Document the reasoning behind every index added.
+
+3. REGRESSION TESTS:
+
+Create or extend test/leads.test.js.
+
+Use the real GET /api/leads route and a real SQLite test database.
+
+Test:
+- Empty leads list.
+- Multiple leads with assigned and unassigned owners.
+- Leads with zero, one, and multiple notes.
+- Correct owner_name and notes_count.
+- Original lead fields remain present.
+- created_at DESC ordering.
+- Admin, manager, and member visibility remain exactly as before.
+- Query count does not grow with the number of leads.
+
+For query-count testing:
+- Test with 50, 100, and 200 leads.
+- Instrument database statements using a reliable test-only approach.
+- Verify the optimized API uses a constant number of queries as lead count increases.
+- Compare returned results against independently calculated expected data.
+- Do not rely solely on arbitrary timing thresholds.
+
+4. BENCHMARK:
+
+Record the old and optimized query counts.
+
+Explain the approximate production latency improvement using the 10 ms network-round-trip assumption.
+
+5. DOCUMENTATION:
+
+Update INCIDENTS.md with:
+- Bug 3 symptoms.
+- Exact root cause.
+- Why the N+1 pattern was expensive in production.
+- Optimization implemented.
+- Indexes added and their justification.
+- Before/after query counts.
+- Regression tests and results.
+
+Update TRANSCRIPT.md with the relevant unedited AI interaction or share link, following the assignment requirements.
+
+6. VERIFICATION:
+
+Run:
+- Targeted Bug 3 tests.
+- npm test.
+- npm run build.
+- EXPLAIN QUERY PLAN for relevant queries.
+
+Ensure the completed fixes for Bugs 1, 2, and 5 remain passing.
+
+FINAL REPORT:
+
+Provide:
+- Files modified and created.
+- Exact SQL optimization.
+- Indexes added.
+- Before/after query counts.
+- Test results.
+- Build result.
+- Any remaining concerns.
+
+Do not perform any Git operations.
+
+Stop after implementation and verification. Wait for my review before any further work.
+
+### Assistant
+
+I'll implement the approved Bug 3 plan: consolidate the leads-list query, add a justified 005 migration, then cover it with regression tests. No Git operations.
+
+The assistant replaced the per-lead loop in `server/app.js` with the joined query, then ran `EXPLAIN QUERY PLAN` on candidate indexes. `notes(lead_id)` changed the notes plan to a covering index scan. `leads(created_at)` removed the admin temp sort. `leads(team, owner_id, created_at)` changed the member plan to `SEARCH leads USING INDEX ... (team=?)`. All three indexes were added in `server/migrations/005_leads_list_indexes.sql`.
+
+`test/leads.test.js` was extended with empty-list, owner/note, visibility, ordering, and query-count tests. `node --test test/leads.test.js` passed 10/10. `npm test` passed 35/35. `npm run build` succeeded. No Git operations were performed.

@@ -1,5 +1,109 @@
 # Incidents
 
+## Bug 3 — Leads List Slow With a Few Hundred Leads
+
+### Symptoms
+
+The leads list became slow once it contained a few hundred leads. Production uses hosted SQLite, and each query is a network round trip of about 10 ms. The frontend fetches `/api/leads` once and renders the returned rows, so the delay came from the backend.
+
+### Exact root cause
+
+`GET /api/leads` loaded the scoped leads in one query, then ran extra queries for every row:
+
+- `SELECT name FROM users WHERE id = ?` for each lead with an `owner_id`
+- `SELECT COUNT(*) FROM notes WHERE lead_id = ?` for every lead
+
+That is an N+1 pattern. For `N` returned leads and `A` assigned owners, the request used `1` auth lookup + `1` list query + `A` owner lookups + `N` note counts.
+
+### Why the N+1 pattern was expensive in production
+
+Local SQLite can run those extra statements quickly. Hosted SQLite cannot: each statement costs about 10 ms of network time, and the handler ran them sequentially. A 200-lead list with every lead assigned needed about 402 queries, or roughly 4 seconds of round-trip wait, before the JSON response was sent.
+
+There were also no secondary indexes on `leads` or `notes`. Each note-count query scanned `notes`. That added local work, but the production cost was dominated by the round-trip count.
+
+### Optimization implemented
+
+`GET /api/leads` now uses one SQL statement:
+
+```sql
+SELECT
+  leads.*,
+  users.name AS owner_name,
+  COALESCE(note_counts.notes_count, 0) AS notes_count
+FROM leads
+LEFT JOIN users ON users.id = leads.owner_id
+LEFT JOIN (
+  SELECT lead_id, COUNT(*) AS notes_count
+  FROM notes
+  GROUP BY lead_id
+) AS note_counts ON note_counts.lead_id = leads.id
+WHERE <leadScope predicate>
+ORDER BY leads.created_at DESC
+```
+
+`LEFT JOIN` keeps unassigned leads and returns `owner_name = null`. The grouped subquery plus `COALESCE` returns `notes_count = 0` when a lead has no notes. `leadScope()` filtering, `created_at DESC` ordering, and the existing JSON shape are unchanged. `web/src/LeadList.jsx` was not modified.
+
+### Indexes added and justification
+
+New forward migration `server/migrations/005_leads_list_indexes.sql`. Migrations `001`–`004` were not edited.
+
+`EXPLAIN QUERY PLAN` was run on a 400-lead dataset.
+
+- `idx_notes_lead_id ON notes(lead_id)`: the grouped count previously did `SCAN notes` and `USE TEMP B-TREE FOR GROUP BY`. With the index the plan is `SCAN notes USING COVERING INDEX idx_notes_lead_id`.
+- `idx_leads_created_at ON leads(created_at)`: admin/manager lists are `ORDER BY created_at DESC`. With this index the plan is `SCAN leads USING INDEX idx_leads_created_at` and the temp sort disappears.
+- `idx_leads_team_owner_created ON leads(team, owner_id, created_at)`: member lists filter by team and owner. With this index the plan is `SEARCH leads USING INDEX idx_leads_team_owner_created (team=?)` instead of scanning every lead. The member `OR owner_id IS NULL` predicate still needs a temp sort, so this index does not replace `idx_leads_created_at`.
+
+Standalone `leads(team)` or `leads(owner_id)` indexes were not added. The composite already starts with `team`, and a separate `owner_id` index would not match the member predicate as well.
+
+### Before/after query counts
+
+Worst case, every returned lead has an owner. Counts include the auth lookup.
+
+| Leads | Before | After | Approx. production wait before | Approx. after |
+|---|---|---|---|---|
+| 50 | 102 | 2 | ~1.02 s | ~20 ms |
+| 100 | 202 | 2 | ~2.02 s | ~20 ms |
+| 200 | 402 | 2 | ~4.02 s | ~20 ms |
+| 300 | 602 | 2 | ~6.02 s | ~20 ms |
+
+The after count is constant: one user lookup and one joined list query. The regression tests measured that constant count at 50, 100, and 200 leads.
+
+### Regression tests and results
+
+Added to `test/leads.test.js`:
+
+- `empty leads list returns an empty array`
+- `leads list returns owner names, note counts, original fields, and created_at DESC order`
+- `admin, manager, and member lead visibility stays the same`
+- `GET /api/leads query count stays constant for 50 leads`
+- `GET /api/leads query count stays constant for 100 leads`
+- `GET /api/leads query count stays constant for 200 leads`
+
+The query-count tests wrap `db.prepare` during the real `GET /api/leads` request and compare the response with independently calculated owner names and note counts.
+
+`node --test test/leads.test.js`:
+
+```
+ℹ tests 10
+ℹ pass 10
+ℹ fail 0
+```
+
+Full suite `npm test`:
+
+```
+ℹ tests 35
+ℹ pass 35
+ℹ fail 0
+```
+
+`npm run build` succeeded:
+
+```
+✓ 34 modules transformed.
+✓ built in 950ms
+```
+
 ## Bug 2 — Leads Today Counter Randomly Resets
 
 ### Reported problem
