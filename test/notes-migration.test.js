@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDb, migrate } from '../server/db.js';
+import { createApp } from '../server/app.js';
 import { startTestServer, addUser } from './helpers.js';
 
 const MIGRATIONS_DIR = join(dirname(fileURLToPath(import.meta.url)), '../server/migrations');
@@ -101,7 +102,15 @@ test('migration 004 preserves multiple existing notes and original body values',
     insertLegacyNote(db, { leadId: 1, authorId: 1, body: 'Second follow-up' });
     insertLegacyNote(db, { leadId: 2, authorId: 1, body: 'Accounts asked for the invoice' });
 
-    applyMigrations(db, dir, ['003_notes_content.sql', MIGRATION_004]);
+    applyMigrations(db, dir, ['003_notes_content.sql']);
+    const after003 = db.prepare('SELECT id, body, content FROM notes ORDER BY id').all();
+    assert.equal(after003.length, 3);
+    for (const note of after003) {
+      assert.equal(note.content, null);
+      assert.ok(note.body.length > 0);
+    }
+
+    applyMigrations(db, dir, [MIGRATION_004]);
 
     const notes = db.prepare('SELECT id, lead_id, body, content FROM notes ORDER BY id').all();
     assert.equal(notes.length, 3);
@@ -150,6 +159,8 @@ test('migration 004 does not overwrite valid existing content', () => {
     insertLegacyNote(db, { leadId: 1, authorId: 1, body: 'Another legacy note' });
 
     applyMigrations(db, dir, ['003_notes_content.sql']);
+    assert.equal(db.prepare('SELECT content FROM notes WHERE id = 1').get().content, null);
+    assert.equal(db.prepare('SELECT content FROM notes WHERE id = 2').get().content, null);
 
     db.prepare("UPDATE notes SET content = 'Already migrated content' WHERE id = 1").run();
 
@@ -163,6 +174,53 @@ test('migration 004 does not overwrite valid existing content', () => {
     assert.equal(backfilled.body, 'Another legacy note');
     assert.equal(backfilled.content, 'Another legacy note');
   });
+});
+
+test('lead detail API shows restored note text after migration 004', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'lead-desk-migrations-'));
+  const db = openDb(':memory:');
+
+  try {
+    applyMigrations(db, dir, ['001_init.sql', '002_notes.sql']);
+    db.prepare(
+      "INSERT INTO users (id, name, email, role, team) VALUES (1, 'Asha Rao', 'asha@test.example', 'admin', 'sales')",
+    ).run();
+    db.prepare(
+      "INSERT INTO leads (id, name, email, message) VALUES (1, 'Lead One', 'lead@test.example', 'Need a quote')",
+    ).run();
+    insertLegacyNote(db, { leadId: 1, authorId: 1, body: 'Called the client, waiting on budget.' });
+
+    applyMigrations(db, dir, ['003_notes_content.sql']);
+
+    const app = createApp({ db });
+    const server = await new Promise((resolve) => {
+      const s = app.listen(0, () => resolve(s));
+    });
+
+    try {
+      const before = await fetch(`http://127.0.0.1:${server.address().port}/api/leads/1`, {
+        headers: { 'x-user-id': '1' },
+      });
+      const beforeLead = await before.json();
+      assert.equal(before.status, 200);
+      assert.equal(beforeLead.notes.length, 1);
+      assert.equal(beforeLead.notes[0].text, null);
+
+      applyMigrations(db, dir, [MIGRATION_004]);
+
+      const after = await fetch(`http://127.0.0.1:${server.address().port}/api/leads/1`, {
+        headers: { 'x-user-id': '1' },
+      });
+      const afterLead = await after.json();
+      assert.equal(after.status, 200);
+      assert.equal(afterLead.notes.length, 1);
+      assert.equal(afterLead.notes[0].text, 'Called the client, waiting on budget.');
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('newly inserted notes remain readable after migrations 001 through 004', async () => {

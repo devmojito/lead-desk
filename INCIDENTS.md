@@ -19,7 +19,7 @@ UPDATE notes SET content = body WHERE content IS NOT NULL;
 
 `ALTER TABLE ... ADD COLUMN content TEXT` leaves every existing row with `content = NULL`. The `UPDATE` only runs when `content IS NOT NULL`, so it matches no rows. Existing notes keep their `body` values, but `content` stays `NULL`.
 
-The current application reads notes with `notes.content AS text` and writes new notes to both `body` and `content`. Newly created notes still work. Only notes that already existed when `003` ran are affected.
+The current application reads notes with `notes.content AS text` and writes new notes to both `body` and `content`. Newly created notes through the API still work. Notes that already existed when `003` ran were affected. A later inspection also found that `server/seed.js` still inserted notes with only `body`, so a freshly seeded database could show empty notes even after migration `004` had already run.
 
 ### Investigation process
 
@@ -65,8 +65,12 @@ This restores existing notes, leaves original `body` values unchanged, and does 
 - `migration 004 succeeds on an empty database`
 - `migration 004 does not overwrite valid existing content`
 - `newly inserted notes remain readable after migrations 001 through 004`
+- `lead detail API shows restored note text after migration 004`
+- `fresh seed notes populate body and content and are visible through the lead detail API`
 
-The tests apply `001` and `002`, insert users, leads, and notes through the old `body` column, apply `003`, then apply `004`. They do not stub `content` to `NULL` without running the migrations.
+The migration tests apply `001` and `002`, insert users, leads, and notes through the old `body` column, apply `003`, then apply `004`. They assert that `003` leaves `content` `NULL`, that `004` copies `body` into `content`, that multiple legacy notes are preserved, and that existing valid `content` is not overwritten. They do not stub `content` to `NULL` without running the migrations.
+
+The seed regression test runs `server/seed.js` against a temporary database, checks that every seeded note has matching `body` and `content` values, and confirms the lead detail API returns that text.
 
 ### Actual test results
 
@@ -133,4 +137,54 @@ That failure is the existing `package.json` script passing a directory to `node 
 ```
 ✓ 34 modules transformed.
 ✓ built in 636ms
+```
+
+### Follow-up: fresh seed notes and npm test
+
+After the migration repair, two Bug 5 leftovers were fixed.
+
+`server/seed.js` inserted notes with `INSERT INTO notes (lead_id, author_id, body, created_at)`. Because seeding runs after migrations, `004` could not backfill those new rows. The seed insert now writes the same follow-up text to both `body` and `content`. Existing seed names, counts, authors, and note wording are unchanged.
+
+The seed regression test failed before that change with:
+
+```
+AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
++ actual - expected
++ null
+- 'Follow-up 1: called, waiting on a reply.'
+```
+
+`package.json` now uses `"test": "node --test"`. On Node.js v24.12.0, `node --test test/` treats the directory as a module path. Bare `node --test` discovers the files under `test/`, including the migration and seed tests, and needs no extra packages.
+
+Follow-up verification on Node.js v24.12.0:
+
+`npm test`:
+
+```
+✔ migration 003 leaves existing note content empty because the backfill condition is inverted
+✔ migration 004 backfills existing note content from body after 003
+✔ migration 004 preserves multiple existing notes and original body values
+✔ migration 004 succeeds on an empty database
+✔ migration 004 does not overwrite valid existing content
+✔ lead detail API shows restored note text after migration 004
+✔ newly inserted notes remain readable after migrations 001 through 004
+✔ fresh seed notes populate body and content and are visible through the lead detail API
+ℹ tests 13
+ℹ pass 13
+ℹ fail 0
+```
+
+`node --test`:
+
+```
+ℹ tests 13
+ℹ pass 13
+ℹ fail 0
+```
+
+`npm run build`:
+
+```
+✓ 34 modules transformed.
+✓ built in 2.57s
 ```
