@@ -132,3 +132,31 @@ The endpoint now fetches the leads and their associated response fields in one d
 - Added `leads list includes owner names and note counts` to verify that the optimized endpoint returns the correct owner name and note count.
 - Existing lead listing and team-access tests continue to pass.
 - Verified that the complete test suite passes using `npm test` with the server timezone set to UTC (14 tests passed).
+
+## Issue #6: Duplicate enquiry submissions create multiple leads and emails
+
+### How I found it
+I inspected the enquiry form in `web/src/EnquiryForm.jsx` and the `POST /api/leads` endpoint in `server/app.js`.
+
+The frontend already generated a unique `submission_id` for each form submission and reused it when the same submission was retried. However, the backend did not use this ID to prevent duplicate submissions.
+
+I reproduced the issue by sending two concurrent requests with the same `submission_id`. Both requests created a lead and a thank-you email.
+
+### Root cause
+Although the `leads` table had a `submission_id` column, it did not have a unique constraint or index on that column.
+
+The API treated every request as a new enquiry without checking whether that submission ID had already been processed. Consequently, concurrent retries could create duplicate leads and send duplicate thank-you emails.
+
+### Fix
+Added migration `005_unique_submission_id.sql`.
+
+The migration preserves existing leads and their notes, clears the submission IDs from later duplicate records, and creates a partial unique index on `submission_id`. This allows multiple `NULL` values while preventing duplicate non-null submission IDs.
+
+Updated the `POST /api/leads` endpoint to use an atomic `INSERT ... ON CONFLICT DO NOTHING` operation.
+
+If a submission ID already exists, the API returns the existing lead ID without creating another lead or sending another thank-you email. The email is sent only when a new lead is successfully inserted.
+
+### Tests
+- Added `duplicate enquiry submissions create only one lead and one thank-you email` to verify that concurrent requests with the same submission ID create only one lead and one email.
+- Added `submission ID migration preserves existing leads and prevents duplicates` to verify that the migration preserves existing leads and notes while preventing future duplicate submission IDs.
+- Verified that the complete test suite passes using `npm test` with the server timezone set to UTC (16 tests passed).

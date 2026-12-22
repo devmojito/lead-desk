@@ -29,6 +29,27 @@ test('enquiry form creates a lead and sends a thank-you email', async () => {
   await t.close();
 });
 
+test('duplicate enquiry submissions create only one lead and one thank-you email', async () => {
+  const t = await startTestServer();
+
+  const body = {
+    name: 'Test Person',
+    email: 'test@mail.example',
+    message: 'Hello',
+    submission_id: 'duplicate-test-123',
+  };
+
+  await Promise.all([
+    t.request('/api/leads', { method: 'POST', body }),
+    t.request('/api/leads', { method: 'POST', body }),
+  ]);
+
+  assert.equal(t.db.prepare('SELECT COUNT(*) AS n FROM leads').get().n, 1);
+  assert.equal(t.db.prepare('SELECT COUNT(*) AS n FROM outbox').get().n, 1);
+
+  await t.close();
+});
+
 test('enquiry form rejects a missing email', async () => {
   const t = await startTestServer();
   const res = await t.request('/api/leads', { method: 'POST', body: { name: 'A', message: 'Hi' } });
@@ -142,17 +163,16 @@ test('manager cannot add notes to a lead from another team', async () => {
 });
 
 test('stats includes leads already in the database today', async () => {
-  const t = await startTestServer();
+  const fixedNow = new Date('2026-12-22T10:00:00.000Z');
+  const t = await startTestServer({ clock: () => fixedNow });
 
-  t.db.prepare(`
-    INSERT INTO leads (name, email, message)
-    VALUES (?, ?, ?)
-  `).run('A', 'a@test.com', 'Hello');
+  const insertLead = t.db.prepare(`
+    INSERT INTO leads (name, email, message, created_at)
+    VALUES (?, ?, ?, ?)
+  `);
 
-  t.db.prepare(`
-    INSERT INTO leads (name, email, message)
-    VALUES (?, ?, ?)
-  `).run('B', 'b@test.com', 'Hello');
+  insertLead.run('A', 'a@test.com', 'Hello', '2026-12-22T08:00:00.000Z');
+  insertLead.run('B', 'b@test.com', 'Hello', '2026-12-22T09:00:00.000Z');
 
   const res = await t.request('/api/stats');
 
@@ -289,6 +309,62 @@ test('notes migration preserves existing note content', () => {
     const note = db.prepare('SELECT body, content FROM notes WHERE id = 1').get();
 
     assert.equal(note.content, 'Original note before migration');
+
+    db.close();
+  } finally {
+    rmSync(migrationDir, { recursive: true, force: true });
+  }
+});
+
+test('submission ID migration preserves existing leads and prevents duplicates', () => {
+  const migrationDir = mkdtempSync(join(tmpdir(), 'lead-desk-migrations-'));
+  const migrationsPath = new URL('../server/migrations/', import.meta.url);
+
+  try {
+    for (const file of ['001_init.sql', '002_notes.sql']) {
+      copyFileSync(new URL(file, migrationsPath), join(migrationDir, file));
+    }
+
+    const db = openDb(':memory:');
+    migrate(db, migrationDir);
+
+    addUser(db, { id: 1, role: 'admin', team: 'sales' });
+
+    const insertLead = db.prepare(`
+      INSERT INTO leads (name, email, message, submission_id)
+      VALUES (?, ?, ?, ?)
+    `);
+
+    insertLead.run('Lead One', 'one@test.com', 'Hello', 'same-id');
+    const second = insertLead.run('Lead Two', 'two@test.com', 'Hello', 'same-id');
+
+    db.prepare(`
+      INSERT INTO notes (lead_id, author_id, body)
+      VALUES (?, ?, ?)
+    `).run(second.lastInsertRowid, 1, 'Existing note');
+
+    copyFileSync(
+      new URL('005_unique_submission_id.sql', migrationsPath),
+      join(migrationDir, '005_unique_submission_id.sql'),
+    );
+
+    migrate(db, migrationDir);
+
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM leads').get().n, 2);
+
+    const leads = db.prepare('SELECT id, submission_id FROM leads ORDER BY id').all();
+
+    assert.equal(leads[0].submission_id, 'same-id');
+    assert.equal(leads[1].submission_id, null);
+
+    assert.equal(
+      db.prepare('SELECT COUNT(*) AS n FROM notes WHERE lead_id = ?').get(second.lastInsertRowid).n,
+      1,
+    );
+
+    assert.throws(() => {
+      insertLead.run('Lead Three', 'three@test.com', 'Hello', 'same-id');
+    });
 
     db.close();
   } finally {
