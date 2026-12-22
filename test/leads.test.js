@@ -117,6 +117,150 @@ test('enquiry form rejects a missing email', async () => {
   await t.close();
 });
 
+test('duplicate enquiry submissions create only one lead and one thank-you email', async () => {
+  const t = await startTestServer();
+  try {
+    const enquiry = {
+      name: 'Duplicate Person',
+      email: 'duplicate@mail.example',
+      phone: '9800000001',
+      message: 'Please call me back.',
+      team: 'sales',
+      submission_id: '11111111-1111-4111-8111-111111111111',
+    };
+
+    const first = await t.request('/api/leads', { method: 'POST', body: enquiry });
+    const duplicate = await t.request('/api/leads', { method: 'POST', body: enquiry });
+
+    assert.equal(first.status, 201);
+    assert.equal(duplicate.status, 200);
+    assert.equal(duplicate.body.id, first.body.id);
+    assert.equal(t.db.prepare('SELECT COUNT(*) AS n FROM leads').get().n, 1);
+    assert.equal(
+      t.db.prepare("SELECT COUNT(*) AS n FROM outbox WHERE subject = 'Thanks for your enquiry'").get().n,
+      1,
+    );
+  } finally {
+    await t.close();
+  }
+});
+
+test('different submission IDs create separate leads and thank-you emails', async () => {
+  const t = await startTestServer();
+  try {
+    const first = await t.request('/api/leads', {
+      method: 'POST',
+      body: {
+        name: 'First Person',
+        email: 'first@mail.example',
+        message: 'First enquiry',
+        submission_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      },
+    });
+    const second = await t.request('/api/leads', {
+      method: 'POST',
+      body: {
+        name: 'Second Person',
+        email: 'second@mail.example',
+        message: 'Second enquiry',
+        submission_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      },
+    });
+
+    assert.equal(first.status, 201);
+    assert.equal(second.status, 201);
+    assert.notEqual(first.body.id, second.body.id);
+    assert.equal(t.db.prepare('SELECT COUNT(*) AS n FROM leads').get().n, 2);
+    assert.equal(
+      t.db.prepare("SELECT COUNT(*) AS n FROM outbox WHERE subject = 'Thanks for your enquiry'").get().n,
+      2,
+    );
+  } finally {
+    await t.close();
+  }
+});
+
+test('enquiry submissions without a submission ID keep legacy create behavior', async () => {
+  const t = await startTestServer();
+  try {
+    const body = { name: 'Legacy Person', email: 'legacy@mail.example', message: 'No submission id' };
+    const first = await t.request('/api/leads', { method: 'POST', body });
+    const second = await t.request('/api/leads', { method: 'POST', body });
+
+    assert.equal(first.status, 201);
+    assert.equal(second.status, 201);
+    assert.notEqual(first.body.id, second.body.id);
+    assert.equal(t.db.prepare('SELECT COUNT(*) AS n FROM leads').get().n, 2);
+    assert.equal(t.db.prepare('SELECT COUNT(*) AS n FROM leads WHERE submission_id IS NULL').get().n, 2);
+    assert.equal(
+      t.db.prepare("SELECT COUNT(*) AS n FROM outbox WHERE subject = 'Thanks for your enquiry'").get().n,
+      2,
+    );
+  } finally {
+    await t.close();
+  }
+});
+
+test('duplicate enquiry submissions do not create additional outbox emails', async () => {
+  const t = await startTestServer();
+  try {
+    const enquiry = {
+      name: 'Outbox Person',
+      email: 'outbox@mail.example',
+      message: 'Please reply once.',
+      submission_id: '33333333-3333-4333-8333-333333333333',
+    };
+
+    const first = await t.request('/api/leads', { method: 'POST', body: enquiry });
+    assert.equal(first.status, 201);
+    assert.equal(t.db.prepare('SELECT COUNT(*) AS n FROM outbox').get().n, 1);
+
+    const duplicate = await t.request('/api/leads', { method: 'POST', body: enquiry });
+    const again = await t.request('/api/leads', { method: 'POST', body: enquiry });
+
+    assert.equal(duplicate.status, 200);
+    assert.equal(again.status, 200);
+    assert.equal(duplicate.body.id, first.body.id);
+    assert.equal(again.body.id, first.body.id);
+    assert.equal(t.db.prepare('SELECT COUNT(*) AS n FROM leads').get().n, 1);
+    assert.equal(t.db.prepare('SELECT COUNT(*) AS n FROM outbox').get().n, 1);
+  } finally {
+    await t.close();
+  }
+});
+
+test('concurrent duplicate enquiry submissions create only one lead and email', async () => {
+  const t = await startTestServer();
+  try {
+    const enquiry = {
+      name: 'Concurrent Person',
+      email: 'concurrent@mail.example',
+      phone: '9800000002',
+      message: 'Please send pricing.',
+      team: 'accounts',
+      submission_id: '22222222-2222-4222-8222-222222222222',
+    };
+
+    const [first, second] = await Promise.all([
+      t.request('/api/leads', { method: 'POST', body: enquiry }),
+      t.request('/api/leads', { method: 'POST', body: enquiry }),
+    ]);
+
+    assert.ok(first.status === 200 || first.status === 201);
+    assert.ok(second.status === 200 || second.status === 201);
+    const statuses = [first.status, second.status].sort();
+    assert.deepEqual(statuses, [200, 201]);
+    assert.equal(first.body.id, second.body.id);
+    assert.equal(t.db.prepare('SELECT COUNT(*) AS n FROM leads').get().n, 1);
+    assert.equal(
+      t.db.prepare("SELECT COUNT(*) AS n FROM outbox WHERE subject = 'Thanks for your enquiry'").get().n,
+      1,
+    );
+  } finally {
+    await t.close();
+  }
+});
+
 test('admin can list leads', async () => {
   const t = await startTestServer();
   addUser(t.db, { id: 1, role: 'admin', team: 'sales' });
