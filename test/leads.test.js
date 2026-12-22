@@ -126,3 +126,33 @@ test('manager cannot add notes to a lead from another team', async () => {
 
   await t.close();
 });
+
+test('today stats count leads using IST calendar boundaries', async () => {
+  const clock = () => new Date('2026-12-22T09:00:00+05:30');
+  const t = await startTestServer({ clock });
+
+  try {
+    const insertLead = (name, createdAt) => {
+      t.db.prepare(`
+        INSERT INTO leads (name, email, message, created_at)
+        VALUES (?, ?, ?, ?)
+      `).run(name, `${name}@test.example`, 'Test enquiry', createdAt);
+    };
+
+    // Inside 22 December IST
+    insertLead('Today Lead', '2026-12-22T00:00:00.000Z');
+
+    // Previous IST day
+    insertLead('Yesterday Lead', '2026-12-21T18:29:59.999Z');
+
+    // Next IST day
+    insertLead('Tomorrow Lead', '2026-12-22T18:30:00.000Z');
+
+    const res = await t.request('/api/stats');
+
+    assert.equal(res.status, 200);
+    assert.equal(res.body.leadsToday, 1);
+  } finally {
+    await t.close();
+  }
+});
