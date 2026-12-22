@@ -15,3 +15,34 @@ Removed the in-memory counter and changed `/api/stats` to calculate the count di
 - Added a test verifying that leads already stored in the database are included in the dashboard count.
 - Added a test verifying that only leads created within the current IST day are counted.
 - Verified that the full test suite passes using `npm test`.
+
+## Issue #1: Daily digest uses incorrect IST day boundaries
+
+### How I found it
+I inspected the daily digest implementation in `server/lib/digest.js` and checked how its date boundaries were calculated.
+
+I reproduced the timezone issue by running the tests with the server timezone set to UTC.
+
+The digest window test showed that the start boundary was incorrect: it used UTC midnight instead of midnight in IST.
+
+### Root cause
+The digest used:
+
+`new Date(`${ymd}T00:00:00`)`
+
+This constructor interprets the date using the server's local timezone. Since the production runtime can use UTC, the digest window started 5 hours and 30 minutes later than the intended IST midnight.
+
+As a result, leads from the beginning of the IST calendar day could be excluded from the digest.
+
+### Fix
+Changed the start boundary to explicitly use the IST offset:
+
+`new Date(`${ymd}T00:00:00+05:30`)`
+
+This ensures the digest window uses the correct IST boundaries regardless of the server's timezone.
+
+### Tests added
+- `digest window uses IST boundaries even when server timezone is UTC`
+- `digest includes leads across the full IST day`
+
+The tests verify both the beginning and end of the IST day, including the leads present in the generated email digest.

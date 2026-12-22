@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { startTestServer, addUser } from './helpers.js';
+import { digestWindow } from '../server/lib/digest.js';
+import { runDigest } from '../server/lib/digest.js';
 
 test('health check responds', async () => {
   const t = await startTestServer();
@@ -81,5 +83,67 @@ test('stats counts only leads created today in IST', async () => {
 
   assert.deepEqual(res.body, { leadsToday: 1 });
 
+  await t.close();
+});
+
+test('digest window uses IST boundaries even when server timezone is UTC', () => {
+  const now = new Date('2026-12-22T04:00:00.000Z');
+
+  const { ymd, start, end } = digestWindow(now);
+
+  assert.equal(ymd, '2026-12-21');
+  assert.equal(start.toISOString(), '2026-12-20T18:30:00.000Z');
+  assert.equal(end.toISOString(), '2026-12-21T18:29:59.999Z');
+});
+
+test('digest includes leads across the full IST day', async () => {
+  const t = await startTestServer();
+
+  const insertLead = t.db.prepare(`
+    INSERT INTO leads (name, email, message, team, created_at)
+    VALUES (?, ?, ?, ?, ?)
+  `);
+
+  // 21 Dec, 12:01 AM IST
+  insertLead.run(
+    'Early Morning Lead',
+    'early@test.com',
+    'Hello',
+    'sales',
+    '2026-12-20T18:31:00.000Z'
+  );
+
+  // 21 Dec, 11:59:59 PM IST
+  insertLead.run(
+    'Late Night Lead',
+    'late@test.com',
+    'Hello',
+    'sales',
+    '2026-12-21T18:29:59.999Z'
+  );
+
+  // Scheduler runs at 9 AM IST on 22 Dec
+  const fixedNow = new Date('2026-12-22T03:30:00.000Z');
+
+  let sentMessage;
+
+  const mailer = {
+    send: async (message) => {
+      sentMessage = message;
+    },
+  };
+
+  const result = await runDigest(t.db, mailer, fixedNow);
+
+  assert.equal(result.date, '2026-12-21');
+  assert.equal(result.count, 2);
+
+  const leadNames = result.leads.map((lead) => lead.name);
+
+  assert.ok(leadNames.includes('Early Morning Lead'));
+  assert.ok(leadNames.includes('Late Night Lead'));
+
+  assert.match(sentMessage.body, /Early Morning Lead/);
+  assert.match(sentMessage.body, /Late Night Lead/);
   await t.close();
 });
