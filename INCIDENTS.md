@@ -1,5 +1,81 @@
 # Incidents
 
+## Bug 4 — Sales Manager Can See Accounts Team Leads
+
+### Symptoms
+
+A Sales manager could see Accounts team leads. The same leak applied in the other direction: an Accounts manager could see Sales leads. Signed-in users could also open another team's lead by id and add notes to it, even when that lead did not appear in their list.
+
+### Root cause
+
+`server/lib/access.js` documents the intended manager rule as "every lead in their team", but `leadScope()` treated managers like admins:
+
+```js
+if (user.role === 'admin' || user.role === 'manager') return { where: '1 = 1', params: [] };
+```
+
+`GET /api/leads` used that unrestricted predicate, so Ravi (`manager`, `sales`) received every Sales and Accounts row.
+
+`GET /api/leads/:id` and `POST /api/leads/:id/notes` only checked that the caller was signed in and that the lead id existed. They did not apply team or ownership rules. A user who knew or guessed a lead id could read that lead, including its notes, and insert a new note.
+
+Member list filtering was already team- and owner-scoped. Direct id access still bypassed that list filter.
+
+### Security impact
+
+Lead records include name, email, phone, message, team, owner, and notes. Cross-team list access exposed Accounts enquiries to the Sales manager and Sales enquiries to the Accounts manager. Direct id access exposed the same records, and allowed note writes, to any signed-in user, including members who should only see their own or unassigned leads in their team.
+
+The frontend did not cause this. `web/src/LeadList.jsx` renders whatever `/api/leads` returns, and `web/src/LeadDetail.jsx` loads `/api/leads/:id` with no extra filtering. Hiding rows in the UI would have left the APIs open.
+
+### Backend fix
+
+No schema change or migration was required.
+
+`leadScope()` now keeps admin unrestricted, filters managers with `leads.team = ?`, and leaves the existing member condition unchanged. A shared `canAccessLead(user, lead)` helper applies the same rules:
+
+- admin: every lead
+- manager: every lead in their team, regardless of owner
+- member: leads in their team that are assigned to them or unassigned
+
+`GET /api/leads` still uses `leadScope()` and the Bug 3 joined query. `GET /api/leads/:id` and `POST /api/leads/:id/notes` load the lead, then return `404` when `canAccessLead()` is false. Unauthorized note attempts return before `INSERT`, so they create no `notes` rows.
+
+Authentication, public lead submission, digest, and stats were not changed.
+
+### Regression tests and results
+
+Updated `expectedVisibleLeads()` so managers are team-scoped. Added coverage in `test/leads.test.js` for Asha, Ravi, Meera, Kabir, and Neha:
+
+- `admin, manager, and member lead visibility stays the same` now expects Ravi to see only Sales leads
+- `list access isolates Sales and Accounts leads for all five seeded roles`
+- `direct lead IDs cannot bypass list authorization`
+- `note access follows the same lead permissions and unauthorized attempts insert nothing`
+
+Against the original implementation, `node --test test/leads.test.js` failed 4 of those authorization tests. After the fix:
+
+`node --test test/leads.test.js`:
+
+```
+ℹ tests 13
+ℹ pass 13
+ℹ fail 0
+```
+
+Full suite `npm test`:
+
+```
+ℹ tests 38
+ℹ pass 38
+ℹ fail 0
+```
+
+`npm run build` succeeded:
+
+```
+✓ 34 modules transformed.
+✓ built in 5.42s
+```
+
+A direct unauthorized `POST /api/leads/:id/notes` from Ravi to an Accounts lead returned `404` and left the notes table unchanged.
+
 ## Bug 3 — Leads List Slow With a Few Hundred Leads
 
 ### Symptoms

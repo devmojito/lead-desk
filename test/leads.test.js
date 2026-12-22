@@ -30,13 +30,17 @@ function insertNote(db, { leadId, authorId, createdAt }) {
   );
 }
 
+function canSeeLead(user, lead) {
+  if (user.role === 'admin') return true;
+  if (lead.team !== user.team) return false;
+  if (user.role === 'manager') return true;
+  return lead.owner_id === user.id || lead.owner_id == null;
+}
+
 function expectedVisibleLeads(db, user) {
   const leads = db.prepare('SELECT * FROM leads ORDER BY created_at DESC').all();
   return leads
-    .filter((lead) => {
-      if (user.role === 'admin' || user.role === 'manager') return true;
-      return lead.team === user.team && (lead.owner_id === user.id || lead.owner_id == null);
-    })
+    .filter((lead) => canSeeLead(user, lead))
     .map((lead) => {
       const owner = lead.owner_id ? db.prepare('SELECT name FROM users WHERE id = ?').get(lead.owner_id) : null;
       const { count } = db.prepare('SELECT COUNT(*) AS count FROM notes WHERE lead_id = ?').get(lead.id);
@@ -51,6 +55,40 @@ function seedUsers(db) {
   addUser(db, { id: 4, role: 'member', team: 'sales' });
   addUser(db, { id: 5, role: 'member', team: 'accounts' });
 }
+
+function seedAccessLeads(db) {
+  return {
+    salesRavi: insertLead(db, { name: 'sales-ravi', team: 'sales', ownerId: 2, createdAt: '2026-12-22T01:00:00.000Z' }),
+    salesKabir: insertLead(db, { name: 'sales-kabir', team: 'sales', ownerId: 4, createdAt: '2026-12-22T02:00:00.000Z' }),
+    salesOpen: insertLead(db, { name: 'sales-open', team: 'sales', ownerId: null, createdAt: '2026-12-22T03:00:00.000Z' }),
+    accountsMeera: insertLead(db, {
+      name: 'accounts-meera',
+      team: 'accounts',
+      ownerId: 3,
+      createdAt: '2026-12-22T04:00:00.000Z',
+    }),
+    accountsNeha: insertLead(db, {
+      name: 'accounts-neha',
+      team: 'accounts',
+      ownerId: 5,
+      createdAt: '2026-12-22T05:00:00.000Z',
+    }),
+    accountsOpen: insertLead(db, {
+      name: 'accounts-open',
+      team: 'accounts',
+      ownerId: null,
+      createdAt: '2026-12-22T06:00:00.000Z',
+    }),
+  };
+}
+
+const ACCESS_USERS = [
+  { id: 1, role: 'admin', team: 'sales', name: 'Asha' },
+  { id: 2, role: 'manager', team: 'sales', name: 'Ravi' },
+  { id: 3, role: 'manager', team: 'accounts', name: 'Meera' },
+  { id: 4, role: 'member', team: 'sales', name: 'Kabir' },
+  { id: 5, role: 'member', team: 'accounts', name: 'Neha' },
+];
 
 test('health check responds', async () => {
   const t = await startTestServer();
@@ -164,12 +202,7 @@ test('admin, manager, and member lead visibility stays the same', async () => {
   const t = await startTestServer();
   try {
     seedUsers(t.db);
-    insertLead(t.db, { name: 'sales-ravi', team: 'sales', ownerId: 2, createdAt: '2026-12-22T01:00:00.000Z' });
-    insertLead(t.db, { name: 'sales-kabir', team: 'sales', ownerId: 4, createdAt: '2026-12-22T02:00:00.000Z' });
-    insertLead(t.db, { name: 'sales-open', team: 'sales', ownerId: null, createdAt: '2026-12-22T03:00:00.000Z' });
-    insertLead(t.db, { name: 'accounts-meera', team: 'accounts', ownerId: 3, createdAt: '2026-12-22T04:00:00.000Z' });
-    insertLead(t.db, { name: 'accounts-neha', team: 'accounts', ownerId: 5, createdAt: '2026-12-22T05:00:00.000Z' });
-    insertLead(t.db, { name: 'accounts-open', team: 'accounts', ownerId: null, createdAt: '2026-12-22T06:00:00.000Z' });
+    seedAccessLeads(t.db);
 
     const admin = await t.request('/api/leads', { userId: 1 });
     const manager = await t.request('/api/leads', { userId: 2 });
@@ -181,7 +214,7 @@ test('admin, manager, and member lead visibility stays the same', async () => {
     );
     assert.deepEqual(
       manager.body.map((lead) => lead.name),
-      admin.body.map((lead) => lead.name),
+      ['sales-open', 'sales-kabir', 'sales-ravi'],
     );
     assert.deepEqual(
       member.body.map((lead) => lead.name),
@@ -191,6 +224,133 @@ test('admin, manager, and member lead visibility stays the same', async () => {
     assert.deepEqual(admin.body, expectedVisibleLeads(t.db, { id: 1, role: 'admin', team: 'sales' }));
     assert.deepEqual(manager.body, expectedVisibleLeads(t.db, { id: 2, role: 'manager', team: 'sales' }));
     assert.deepEqual(member.body, expectedVisibleLeads(t.db, { id: 4, role: 'member', team: 'sales' }));
+  } finally {
+    await t.close();
+  }
+});
+
+test('list access isolates Sales and Accounts leads for all five seeded roles', async () => {
+  const t = await startTestServer();
+  try {
+    seedUsers(t.db);
+    seedAccessLeads(t.db);
+
+    const expectedNames = {
+      1: ['accounts-open', 'accounts-neha', 'accounts-meera', 'sales-open', 'sales-kabir', 'sales-ravi'],
+      2: ['sales-open', 'sales-kabir', 'sales-ravi'],
+      3: ['accounts-open', 'accounts-neha', 'accounts-meera'],
+      4: ['sales-open', 'sales-kabir'],
+      5: ['accounts-open', 'accounts-neha'],
+    };
+
+    for (const user of ACCESS_USERS) {
+      const res = await t.request('/api/leads', { userId: user.id });
+      assert.equal(res.status, 200, user.name);
+      assert.deepEqual(
+        res.body.map((lead) => lead.name),
+        expectedNames[user.id],
+        user.name,
+      );
+      assert.deepEqual(res.body, expectedVisibleLeads(t.db, user), user.name);
+      if (user.role !== 'admin') {
+        assert.ok(
+          res.body.every((lead) => lead.team === user.team),
+          `${user.name} received a lead from another team`,
+        );
+      }
+    }
+  } finally {
+    await t.close();
+  }
+});
+
+test('direct lead IDs cannot bypass list authorization', async () => {
+  const t = await startTestServer();
+  try {
+    seedUsers(t.db);
+    const ids = seedAccessLeads(t.db);
+    const leads = [
+      { id: ids.salesRavi, team: 'sales', owner_id: 2, name: 'sales-ravi' },
+      { id: ids.salesKabir, team: 'sales', owner_id: 4, name: 'sales-kabir' },
+      { id: ids.salesOpen, team: 'sales', owner_id: null, name: 'sales-open' },
+      { id: ids.accountsMeera, team: 'accounts', owner_id: 3, name: 'accounts-meera' },
+      { id: ids.accountsNeha, team: 'accounts', owner_id: 5, name: 'accounts-neha' },
+      { id: ids.accountsOpen, team: 'accounts', owner_id: null, name: 'accounts-open' },
+    ];
+
+    insertNote(t.db, { leadId: ids.accountsMeera, authorId: 3, createdAt: '2026-12-22T04:05:00.000Z' });
+    insertNote(t.db, { leadId: ids.salesKabir, authorId: 4, createdAt: '2026-12-22T02:05:00.000Z' });
+
+    for (const user of ACCESS_USERS) {
+      for (const lead of leads) {
+        const res = await t.request(`/api/leads/${lead.id}`, { userId: user.id });
+        if (canSeeLead(user, lead)) {
+          assert.equal(res.status, 200, `${user.name} should open ${lead.name}`);
+          assert.equal(res.body.id, lead.id);
+          assert.equal(res.body.name, lead.name);
+          assert.equal(res.body.team, lead.team);
+          assert.ok(Array.isArray(res.body.notes));
+        } else {
+          assert.equal(res.status, 404, `${user.name} should not open ${lead.name}`);
+          assert.equal(res.body.name, undefined);
+          assert.equal(res.body.notes, undefined);
+          assert.equal(res.body.email, undefined);
+          assert.equal(res.body.message, undefined);
+        }
+      }
+    }
+  } finally {
+    await t.close();
+  }
+});
+
+test('note access follows the same lead permissions and unauthorized attempts insert nothing', async () => {
+  const t = await startTestServer();
+  try {
+    seedUsers(t.db);
+    const ids = seedAccessLeads(t.db);
+    const leads = [
+      { id: ids.salesRavi, team: 'sales', owner_id: 2, name: 'sales-ravi' },
+      { id: ids.salesKabir, team: 'sales', owner_id: 4, name: 'sales-kabir' },
+      { id: ids.salesOpen, team: 'sales', owner_id: null, name: 'sales-open' },
+      { id: ids.accountsMeera, team: 'accounts', owner_id: 3, name: 'accounts-meera' },
+      { id: ids.accountsNeha, team: 'accounts', owner_id: 5, name: 'accounts-neha' },
+      { id: ids.accountsOpen, team: 'accounts', owner_id: null, name: 'accounts-open' },
+    ];
+
+    for (const user of ACCESS_USERS) {
+      for (const lead of leads) {
+        const before = t.db.prepare('SELECT COUNT(*) AS n FROM notes WHERE lead_id = ?').get(lead.id).n;
+        const res = await t.request(`/api/leads/${lead.id}/notes`, {
+          method: 'POST',
+          userId: user.id,
+          body: { text: `${user.name} note on ${lead.name}` },
+        });
+        const after = t.db.prepare('SELECT COUNT(*) AS n FROM notes WHERE lead_id = ?').get(lead.id).n;
+
+        if (canSeeLead(user, lead)) {
+          assert.equal(res.status, 201, `${user.name} should add a note to ${lead.name}`);
+          assert.equal(after, before + 1);
+        } else {
+          assert.equal(res.status, 404, `${user.name} should not add a note to ${lead.name}`);
+          assert.equal(after, before, `${user.name} unauthorized note created a record on ${lead.name}`);
+        }
+      }
+    }
+
+    const raviAccounts = await t.request(`/api/leads/${ids.accountsMeera}/notes`, {
+      method: 'POST',
+      userId: 2,
+      body: { text: 'Sales manager should not write here' },
+    });
+    assert.equal(raviAccounts.status, 404);
+    assert.equal(
+      t.db.prepare('SELECT COUNT(*) AS n FROM notes WHERE lead_id = ? AND content = ?').get(
+        ids.accountsMeera,
+        'Sales manager should not write here',
+      ).n,
+      0,
+    );
   } finally {
     await t.close();
   }

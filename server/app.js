@@ -1,6 +1,6 @@
 import express from 'express';
 import { createMailer } from './lib/mailer.js';
-import { leadScope } from './lib/access.js';
+import { canAccessLead, leadScope } from './lib/access.js';
 import { runDigest } from './lib/digest.js';
 import { currentIstDayWindow } from './lib/ist-day.js';
 
@@ -83,7 +83,7 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
 
   app.get('/api/leads/:id', requireUser, (req, res) => {
     const lead = db.prepare('SELECT * FROM leads WHERE id = ?').get(Number(req.params.id));
-    if (!lead) return res.status(404).json({ error: 'Lead not found' });
+    if (!lead || !canAccessLead(req.user, lead)) return res.status(404).json({ error: 'Lead not found' });
 
     const notes = db
       .prepare(
@@ -99,8 +99,8 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
   app.post('/api/leads/:id/notes', requireUser, (req, res) => {
     const text = req.body?.text?.trim();
     if (!text) return res.status(400).json({ error: 'Note text is required' });
-    const lead = db.prepare('SELECT id FROM leads WHERE id = ?').get(Number(req.params.id));
-    if (!lead) return res.status(404).json({ error: 'Lead not found' });
+    const lead = db.prepare('SELECT * FROM leads WHERE id = ?').get(Number(req.params.id));
+    if (!lead || !canAccessLead(req.user, lead)) return res.status(404).json({ error: 'Lead not found' });
 
     const result = db
       .prepare('INSERT INTO notes (lead_id, author_id, body, content) VALUES (?, ?, ?, ?)')

@@ -1236,3 +1236,235 @@ I'll implement the approved Bug 3 plan: consolidate the leads-list query, add a 
 The assistant replaced the per-lead loop in `server/app.js` with the joined query, then ran `EXPLAIN QUERY PLAN` on candidate indexes. `notes(lead_id)` changed the notes plan to a covering index scan. `leads(created_at)` removed the admin temp sort. `leads(team, owner_id, created_at)` changed the member plan to `SEARCH leads USING INDEX ... (team=?)`. All three indexes were added in `server/migrations/005_leads_list_indexes.sql`.
 
 `test/leads.test.js` was extended with empty-list, owner/note, visibility, ordering, and query-count tests. `node --test test/leads.test.js` passed 10/10. `npm test` passed 35/35. `npm run build` succeeded. No Git operations were performed.
+
+## Bug 4 investigation — Sales manager can see Accounts team leads
+
+### User
+
+We are starting Bug 4 of the Marketing Mojito Lead Desk assignment.
+
+BUG 4:
+"Sales manager can see leads belonging to Accounts team."
+
+For now, perform INVESTIGATION ONLY. Do not modify any files.
+
+Important Git restriction:
+You must NEVER perform Git-changing operations. Do not stage, commit, push, pull, merge, rebase, reset, checkout or switch branches. You may inspect git status, git diff and git log only.
+
+Investigate the existing authorization implementation carefully:
+
+1. Read server/lib/access.js completely.
+2. Inspect server/app.js, especially:
+   - leadScope()
+   - GET /api/leads
+   - GET /api/leads/:id, if present
+   - Any other lead-related endpoints.
+3. Inspect existing authorization tests in test/leads.test.js and other relevant test files.
+4. Inspect README.md for seeded users and role/team definitions.
+5. Identify how authentication determines the current user's role, team and ID.
+6. Check whether the frontend performs any filtering that could hide or expose leads independently of backend authorization.
+
+Use these users when analysing the access rules:
+- Asha: admin, sales
+- Ravi: manager, sales
+- Meera: manager, accounts
+- Kabir: member, sales
+- Neha: member, accounts
+
+Answer these questions:
+
+A. Why can a Sales Manager currently see Accounts team leads?
+B. What is the intended visibility rule for admin, manager and member?
+C. Is the issue limited to GET /api/leads, or do individual lead endpoints and other APIs also have the same authorization weakness?
+D. Are there existing tests that demonstrate this bug?
+E. What is the smallest safe backend fix?
+F. Which regression tests should be added to prove that Sales and Accounts data remain isolated without breaking admin access?
+
+Do not implement the fix yet. Do not assume that changing the frontend is sufficient. Report exact file paths, relevant code snippets and your recommended implementation approach.
+
+### Assistant
+
+The assistant inspected `server/lib/access.js`, `server/app.js`, `test/leads.test.js`, `README.md`, seed users, and the React lead screens. No files were modified.
+
+`leadScope()` treated managers like admins with `WHERE 1 = 1`, even though the comment in the same file says a manager should see every lead in their team. Reproduction showed Ravi and Meera both receiving all Sales and Accounts leads. `GET /api/leads/:id` and `POST /api/leads/:id/notes` checked only sign-in and lead existence, so any signed-in user could open another team's lead by id and add a note. Existing tests encoded the buggy manager-equals-admin list behaviour and did not cover detail or note authorization. The frontend rendered API results and did not independently filter teams.
+
+The recommended fix was to team-scope manager `leadScope()`, add a shared `canAccessLead()` helper, and return 404 for inaccessible detail and note requests.
+
+## Bug 4 implementation
+
+### User
+
+We are now implementing Bug 4 of the Marketing Mojito Lead Desk assignment.
+
+BUG 4:
+"Sales manager can see leads belonging to Accounts team."
+
+The investigation is complete. Implement the backend authorization fix using the findings below.
+
+IMPORTANT GIT RESTRICTION:
+You must NEVER perform Git-changing operations.
+Do not stage, commit, push, pull, merge, rebase, reset, checkout or switch branches.
+You may inspect git status, git diff and git log only.
+I will handle all Git operations manually after reviewing your changes.
+
+## 1. Root cause
+
+File: server/lib/access.js
+
+Current leadScope() incorrectly treats managers like admins:
+
+if (user.role === 'admin' || user.role === 'manager') {
+  return { where: '1 = 1', params: [] };
+}
+
+The existing comment already documents the intended manager behaviour: every lead in their own team.
+
+There are also missing authorization checks in:
+- GET /api/leads/:id
+- POST /api/leads/:id/notes
+
+Currently, authenticated users can access and add notes to leads belonging to another team by using a direct lead ID.
+
+## 2. Required access-control rules
+
+Implement these exact rules:
+
+ADMIN:
+- Can view every lead across Sales and Accounts.
+- Can access individual leads from both teams.
+- Can add notes to leads from both teams.
+
+MANAGER:
+- Can view every lead belonging to their own team.
+- Cannot view leads from another team.
+- Can access and add notes to leads within their own team only.
+- Team restriction applies regardless of lead owner.
+
+MEMBER:
+- Can view leads belonging to their own team that are assigned to them or unassigned.
+- Cannot view leads assigned to another member.
+- Cannot access or add notes to leads outside these permissions.
+
+## 3. Implementation requirements
+
+A. server/lib/access.js
+
+- Keep admin unrestricted.
+- Change manager leadScope() to filter by leads.team = ?.
+- Preserve the existing member condition.
+- Introduce a reusable canAccessLead(user, lead) helper, or equivalent, implementing the same visibility rules.
+- Avoid duplicating inconsistent authorization logic across endpoints.
+
+B. server/app.js
+
+GET /api/leads:
+- Continue using leadScope().
+- Preserve the existing optimised SQL query from Bug 3.
+- Preserve response shape, ordering, owner_name and notes_count.
+
+GET /api/leads/:id:
+- Apply canAccessLead() after retrieving the lead.
+- If the lead exists but the current user cannot access it, return 404.
+- Do not expose the lead or its notes.
+
+POST /api/leads/:id/notes:
+- Apply the same authorization check before inserting a note.
+- Return 404 for inaccessible leads.
+- Ensure unauthorized attempts do not create notes.
+
+C. Do not change:
+- Authentication implementation.
+- Public lead submission behaviour.
+- Daily digest logic.
+- Stats logic.
+- Existing Bug 1, Bug 2, Bug 3 or Bug 5 functionality.
+- Database schema unless a genuine need is demonstrated. This fix should not require a migration.
+
+## 4. Regression tests
+
+Update test/leads.test.js.
+
+First, update expectedVisibleLeads() so managers are team-scoped instead of being treated as admins.
+
+Test the five seeded users:
+
+Asha — admin, sales
+Ravi — manager, sales
+Meera — manager, accounts
+Kabir — member, sales
+Neha — member, accounts
+
+LIST ACCESS:
+
+- Asha sees all six seeded leads.
+- Ravi sees all three Sales leads and no Accounts leads.
+- Meera sees all three Accounts leads and no Sales leads.
+- Kabir sees his own assigned Sales leads and unassigned Sales leads only.
+- Neha sees her own assigned Accounts leads and unassigned Accounts leads only.
+
+DETAIL ACCESS:
+
+- Admin can open Sales and Accounts leads.
+- Ravi can open Sales leads but gets 404 for Accounts leads.
+- Meera can open Accounts leads but gets 404 for Sales leads.
+- Kabir and Neha can only open leads allowed by their member permissions.
+
+NOTE ACCESS:
+
+- Admin can add notes to leads from both teams.
+- Ravi can add notes to Sales leads but cannot add notes to Accounts leads.
+- Meera can add notes to Accounts leads but cannot add notes to Sales leads.
+- Kabir and Neha can add notes only to leads they are allowed to access.
+- Verify unauthorized note attempts do not insert any database records.
+
+Make sure to test that a user cannot bypass list filtering by directly requesting an inaccessible lead ID.
+
+## 5. Testing and verification
+
+Before implementing, inspect the existing test helpers and follow their conventions.
+
+Add meaningful regression tests that fail against the original buggy implementation and pass after the fix.
+
+Run:
+- node --test test/leads.test.js
+- npm test
+- npm run build
+
+If possible, demonstrate that the new authorization regression tests fail before the fix and pass after the fix.
+
+Check that Bug 3's optimised list query remains intact.
+
+Review the final diff for unintended changes.
+
+## 6. Documentation
+
+Update INCIDENTS.md with:
+- Root cause.
+- Security impact.
+- Backend fix.
+- Regression tests and results.
+
+Update TRANSCRIPT.md with the actual investigation and implementation work, following the existing document's format.
+
+## 7. Final report
+
+Provide:
+1. Files changed.
+2. Exact authorization changes.
+3. Test cases added.
+4. Test results.
+5. Build result.
+6. Confirmation that unauthorized note attempts create no records.
+7. Confirmation that no Git-changing operations were performed.
+
+Do not commit or push anything.
+
+### Assistant
+
+I'll implement Bug 4 test-first: update the leads authorization tests, confirm they fail on the current code, then apply the backend access checks. No Git operations.
+
+The assistant updated `expectedVisibleLeads()` so managers are team-scoped, then added list, detail, and note tests for Asha, Ravi, Meera, Kabir, and Neha. Against the original implementation, `node --test test/leads.test.js` failed 4 authorization tests: Ravi's list included Accounts leads, direct Accounts ids returned 200, and unauthorized note posts returned 201.
+
+`server/lib/access.js` now keeps admin unrestricted, filters managers with `leads.team = ?`, preserves the member condition, and exports `canAccessLead()`. `GET /api/leads` still uses the Bug 3 joined query. `GET /api/leads/:id` and `POST /api/leads/:id/notes` return 404 when `canAccessLead()` is false, and unauthorized note attempts insert nothing.
+
+After the fix, `node --test test/leads.test.js` passed 13/13. `npm test` passed 38/38. `npm run build` succeeded. `INCIDENTS.md` and this transcript were updated. No files were staged, committed, or pushed.
