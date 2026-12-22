@@ -21,6 +21,12 @@ test('migration 004 restores content from existing note bodies', () => {
         body TEXT NOT NULL,
         content TEXT
       );
+
+      CREATE TABLE leads (
+        id INTEGER PRIMARY KEY,
+        team TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
     `);
 
     for (const name of [
@@ -44,8 +50,17 @@ test('migration 004 restores content from existing note bodies', () => {
       'SELECT body, content FROM notes WHERE id = 1'
     ).get();
 
-    assert.deepEqual(applied, ['004_backfill_notes_content.sql']);
+    assert.deepEqual(applied, [
+     '004_backfill_notes_content.sql',
+     '005_add_lead_list_indexes.sql',
+   ]);
     assert.equal(note.content, 'This is an old saved note');
+    const indexes = db.prepare(`
+  SELECT name FROM sqlite_master WHERE type = 'index'
+`).all().map((row) => row.name);
+
+assert.ok(indexes.includes('idx_leads_team_created_at'));
+assert.ok(indexes.includes('idx_notes_lead_id'));
   } finally {
     db.close();
   }
