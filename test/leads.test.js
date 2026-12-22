@@ -38,3 +38,91 @@ test('admin can list leads', async () => {
   assert.equal(res.body.length, 1);
   await t.close();
 });
+
+test('manager can only list leads from their own team', async () => {
+  const t = await startTestServer();
+
+  addUser(t.db, { id: 2, role: 'manager', team: 'sales' });
+
+  await t.request('/api/leads', {
+    method: 'POST',
+    body: {
+      name: 'Sales Lead',
+      email: 'sales@mail.example',
+      message: 'Sales enquiry',
+      team: 'sales',
+    },
+  });
+
+  await t.request('/api/leads', {
+    method: 'POST',
+    body: {
+      name: 'Accounts Lead',
+      email: 'accounts@mail.example',
+      message: 'Accounts enquiry',
+      team: 'accounts',
+    },
+  });
+
+  const res = await t.request('/api/leads', { userId: 2 });
+
+  assert.equal(res.status, 200);
+  assert.equal(res.body.length, 1);
+  assert.equal(res.body[0].team, 'sales');
+
+  await t.close();
+});
+
+test('manager cannot access an individual lead from another team', async () => {
+  const t = await startTestServer();
+
+  addUser(t.db, { id: 2, role: 'manager', team: 'sales' });
+
+  const lead = await t.request('/api/leads', {
+    method: 'POST',
+    body: {
+      name: 'Accounts Lead',
+      email: 'accounts@mail.example',
+      message: 'Accounts enquiry',
+      team: 'accounts',
+    },
+  });
+
+  const res = await t.request(`/api/leads/${lead.body.id}`, {
+    userId: 2,
+  });
+
+  assert.equal(res.status, 404);
+
+  await t.close();
+});
+
+test('manager cannot add notes to a lead from another team', async () => {
+  const t = await startTestServer();
+
+  addUser(t.db, { id: 2, role: 'manager', team: 'sales' });
+
+  const lead = await t.request('/api/leads', {
+    method: 'POST',
+    body: {
+      name: 'Accounts Lead',
+      email: 'accounts@mail.example',
+      message: 'Accounts enquiry',
+      team: 'accounts',
+    },
+  });
+
+  const res = await t.request(`/api/leads/${lead.body.id}/notes`, {
+    method: 'POST',
+    userId: 2,
+    body: { text: 'Unauthorized note' },
+  });
+
+  assert.equal(res.status, 404);
+  assert.equal(
+    t.db.prepare('SELECT COUNT(*) AS n FROM notes').get().n,
+    0,
+  );
+
+  await t.close();
+});
