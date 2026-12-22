@@ -75,3 +75,31 @@ This copies the original note text into `content` for existing records without o
 ### Tests
 - Added `notes migration preserves existing note content`, which creates a legacy note using the original schema, applies migrations 003 and 004, and verifies that the original text is preserved.
 - Verified that the complete test suite passes using `npm test` with the server timezone set to UTC.
+
+## Issue #4: Sales managers can access leads from other teams
+
+### How I found it
+I inspected the `leadScope` helper and the API routes responsible for listing leads, retrieving lead details, and adding notes.
+
+I found that the leads listing route used `leadScope`, but the lead detail and note creation routes queried leads directly by ID without applying the same access restrictions.
+
+### Root cause
+The `leadScope` helper treated both admins and managers as unrestricted users by returning `1 = 1` for both roles.
+
+Additionally, the lead detail and note creation endpoints did not enforce the user's lead access scope.
+
+As a result, managers could see leads from other teams and could also access them directly by ID.
+
+### Fix
+Updated `leadScope` so that:
+- Admins can access all leads.
+- Managers can access all leads belonging to their own team.
+- Members retain their existing team and assignment-based restrictions.
+
+Applied the same access scope to the lead detail and note creation endpoints to prevent unauthorized access through direct API requests.
+
+### Tests
+- Added `manager can only list leads from their own team`.
+- Added `manager cannot access a lead from another team by ID`.
+- Added `manager cannot add notes to a lead from another team`.
+- Verified that the complete test suite passes using `npm test` with the server timezone set to UTC (13 tests passed).

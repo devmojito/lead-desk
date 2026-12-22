@@ -46,6 +46,75 @@ test('admin can list leads', async () => {
   await t.close();
 });
 
+test('manager can only list leads from their own team', async () => {
+  const t = await startTestServer();
+
+  addUser(t.db, { id: 2, role: 'manager', team: 'sales' });
+
+  const insertLead = t.db.prepare(`
+    INSERT INTO leads (name, email, message, team)
+    VALUES (?, ?, ?, ?)
+  `);
+
+  insertLead.run('Sales Lead', 'sales@test.com', 'Sales enquiry', 'sales');
+  insertLead.run('Accounts Lead', 'accounts@test.com', 'Accounts enquiry', 'accounts');
+
+  const res = await t.request('/api/leads', { userId: 2 });
+
+  assert.equal(res.status, 200);
+  assert.equal(res.body.length, 1);
+  assert.equal(res.body[0].name, 'Sales Lead');
+
+  await t.close();
+});
+
+test('manager cannot access a lead from another team by ID', async () => {
+  const t = await startTestServer();
+
+  addUser(t.db, { id: 2, role: 'manager', team: 'sales' });
+
+  const result = t.db.prepare(`
+    INSERT INTO leads (name, email, message, team)
+    VALUES (?, ?, ?, ?)
+  `).run('Accounts Lead', 'accounts@test.com', 'Private enquiry', 'accounts');
+
+  const res = await t.request(`/api/leads/${result.lastInsertRowid}`, {
+    userId: 2,
+  });
+
+  assert.equal(res.status, 404);
+  assert.equal(res.body.error, 'Lead not found');
+
+  await t.close();
+});
+
+test('manager cannot add notes to a lead from another team', async () => {
+  const t = await startTestServer();
+
+  addUser(t.db, { id: 2, role: 'manager', team: 'sales' });
+
+  const result = t.db.prepare(`
+    INSERT INTO leads (name, email, message, team)
+    VALUES (?, ?, ?, ?)
+  `).run('Accounts Lead', 'accounts@test.com', 'Private enquiry', 'accounts');
+
+  const res = await t.request(`/api/leads/${result.lastInsertRowid}/notes`, {
+    method: 'POST',
+    userId: 2,
+    body: { text: 'Unauthorized note' },
+  });
+
+  assert.equal(res.status, 404);
+
+  const noteCount = t.db
+    .prepare('SELECT COUNT(*) AS count FROM notes WHERE lead_id = ?')
+    .get(result.lastInsertRowid).count;
+
+  assert.equal(noteCount, 0);
+
+  await t.close();
+});
+
 test('stats includes leads already in the database today', async () => {
   const t = await startTestServer();
 
