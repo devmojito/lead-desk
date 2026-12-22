@@ -43,26 +43,65 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
     res.json(db.prepare('SELECT id, name, role, team FROM users ORDER BY id').all());
   });
 
-  // Public enquiry form.
-  app.post('/api/leads', async (req, res) => {
-    const { name, email, phone, message, team, submission_id } = req.body ?? {};
-    if (!name?.trim() || !email?.includes('@') || !message?.trim()) {
-      return res.status(400).json({ error: 'Name, a valid email and a message are required' });
-    }
-    const leadTeam = TEAMS.includes(team) ? team : 'sales';
+// Public enquiry form.
+app.post('/api/leads', async (req, res) => {
+  const { name, email, phone, message, team, submission_id } = req.body ?? {};
 
-    await mailer.send({
-      to: email,
-      subject: 'Thanks for your enquiry',
-      body: `Hi ${name.trim()}, thanks for getting in touch. Our ${leadTeam} team will reply shortly.`,
+  if (!name?.trim() || !email?.includes('@') || !message?.trim()) {
+    return res.status(400).json({
+      error: 'Name, a valid email and a message are required',
     });
+  }
 
-    const result = db
-      .prepare('INSERT INTO leads (name, email, phone, message, team, submission_id) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(name.trim(), email.trim(), phone ?? null, message.trim(), leadTeam, submission_id ?? null);
+  const leadTeam = TEAMS.includes(team) ? team : 'sales';
+  const submissionId =
+    typeof submission_id === 'string' && submission_id.trim()
+      ? submission_id.trim()
+      : null;
 
-    res.status(201).json({ id: Number(result.lastInsertRowid) });
+  let result;
+
+  try {
+    result = db
+      .prepare(`
+        INSERT INTO leads
+          (name, email, phone, message, team, submission_id)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        name.trim(),
+        email.trim(),
+        phone ?? null,
+        message.trim(),
+        leadTeam,
+        submissionId,
+      );
+  } catch (error) {
+    if (submissionId) {
+      const existing = db
+        .prepare('SELECT id FROM leads WHERE submission_id = ?')
+        .get(submissionId);
+
+      if (existing) {
+        return res.status(200).json({
+          id: Number(existing.id),
+          duplicate: true,
+        });
+      }
+    }
+
+    throw error;
+  }
+
+  await mailer.send({
+    to: email,
+    subject: 'Thanks for your enquiry',
+    body: `Hi ${name.trim()}, thanks for getting in touch. Our ${leadTeam} team will reply shortly.`,
   });
+
+  res.status(201).json({ id: Number(result.lastInsertRowid) });
+});
+
 
     app.get('/api/stats', (req, res) => {
     const { start, end } = getTodayISTWindow(clock());

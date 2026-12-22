@@ -25,7 +25,8 @@ test('migration 004 restores content from existing note bodies', () => {
       CREATE TABLE leads (
         id INTEGER PRIMARY KEY,
         team TEXT NOT NULL,
-        created_at TEXT NOT NULL
+        created_at TEXT NOT NULL,
+        submission_id TEXT
       );
     `);
 
@@ -53,6 +54,7 @@ test('migration 004 restores content from existing note bodies', () => {
     assert.deepEqual(applied, [
      '004_backfill_notes_content.sql',
      '005_add_lead_list_indexes.sql',
+     '006_unique_submission_id.sql',
    ]);
     assert.equal(note.content, 'This is an old saved note');
     const indexes = db.prepare(`
