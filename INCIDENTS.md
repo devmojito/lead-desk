@@ -103,3 +103,32 @@ Applied the same access scope to the lead detail and note creation endpoints to 
 - Added `manager cannot access a lead from another team by ID`.
 - Added `manager cannot add notes to a lead from another team`.
 - Verified that the complete test suite passes using `npm test` with the server timezone set to UTC (13 tests passed).
+
+## Issue #3: Leads list takes several seconds to load
+
+### How I found it
+I inspected the `GET /api/leads` endpoint in `server/app.js` and traced how it builds the response for each lead.
+
+The endpoint first fetched all leads, then executed separate database queries inside a loop to retrieve each lead's owner name and note count.
+
+I also checked the deployment notes, which mention that each query to the hosted SQLite service requires a network round trip of approximately 10 ms.
+
+### Root cause
+The endpoint used an N+1 query pattern.
+
+For a list of 400 leads, it could execute:
+- 1 query to fetch all leads.
+- Up to 400 queries to retrieve owner names.
+- 400 queries to count notes.
+
+This resulted in up to 801 database queries for a single list request. Since each query requires a network round trip in the hosted environment, the repeated queries significantly increased response time.
+
+### Fix
+Replaced the per-lead database queries with a single SQL query using a `LEFT JOIN` to retrieve owner names and a correlated subquery to calculate note counts.
+
+The endpoint now fetches the leads and their associated response fields in one database query while preserving the existing response structure and including leads without an assigned owner.
+
+### Tests
+- Added `leads list includes owner names and note counts` to verify that the optimized endpoint returns the correct owner name and note count.
+- Existing lead listing and team-access tests continue to pass.
+- Verified that the complete test suite passes using `npm test` with the server timezone set to UTC (14 tests passed).

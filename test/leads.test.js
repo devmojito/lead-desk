@@ -46,6 +46,32 @@ test('admin can list leads', async () => {
   await t.close();
 });
 
+test('leads list includes owner names and note counts', async () => {
+  const t = await startTestServer();
+
+  addUser(t.db, { id: 1, role: 'admin', team: 'sales' });
+  addUser(t.db, { id: 2, role: 'member', team: 'sales' });
+
+  const lead = t.db.prepare(`
+    INSERT INTO leads (name, email, message, team, owner_id)
+    VALUES (?, ?, ?, ?, ?)
+  `).run('Test Lead', 'lead@test.com', 'Hello', 'sales', 2);
+
+  t.db.prepare(`
+    INSERT INTO notes (lead_id, author_id, body, content)
+    VALUES (?, ?, ?, ?)
+  `).run(lead.lastInsertRowid, 1, 'First note', 'First note');
+
+  const res = await t.request('/api/leads', { userId: 1 });
+
+  assert.equal(res.status, 200);
+  assert.equal(res.body.length, 1);
+  assert.equal(res.body[0].owner_name, 'User 2');
+  assert.equal(res.body[0].notes_count, 1);
+
+  await t.close();
+});
+
 test('manager can only list leads from their own team', async () => {
   const t = await startTestServer();
 
