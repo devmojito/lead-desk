@@ -172,3 +172,78 @@ Before the fix, the API executed extra queries for individual leads, so the quer
 After the fix, the API returns all the required information using only two database queries.
 
 This confirms that the N+1 query issue has been fixed and the leads list no longer needs to execute hundreds of unnecessary queries.
+
+
+
+# Incident 4: Sales manager can see leads belonging to the Accounts team
+
+## Investigation
+
+I checked `server/lib/access.js` to understand how the application decides which leads a user can access based on their role and team.
+
+I found that the `leadScope()` function is responsible for applying these access restrictions.
+
+I also checked the lead details and add-note APIs in `server/app.js` to make sure that the same access rules were followed everywhere.
+
+## Root Cause
+
+I found that the access logic was treating both admins and managers as users who could access all leads.
+
+```js
+if (user.role === 'admin' || user.role === 'manager') {
+  return { where: '1 = 1', params: [] };
+}
+```
+
+Because of this condition, a Sales manager could also see leads belonging to the Accounts team.
+
+I also found another issue in the individual lead details and add-note APIs. These APIs were fetching leads using only their IDs without checking whether the lead belonged to the user's team.
+
+This meant that even if a lead was hidden from the main list, a user could still access it by directly requesting its ID.
+
+## Fix
+
+I updated the `leadScope()` function in `server/lib/access.js` to apply the correct access rules.
+
+The updated rules are:
+
+- Admins can access leads from all teams.
+- Managers can access only leads belonging to their own team.
+- Members can access leads from their own team only when they are assigned to them or when they are unassigned, following the existing assignment rules.
+
+I also applied the same access checks to these APIs:
+
+- `GET /api/leads/:id`
+- `POST /api/leads/:id/notes`
+
+Now, if a user tries to access a lead outside their allowed team, the API returns `404 Lead not found`.
+
+This ensures that users cannot access another team's leads just by knowing or requesting the lead ID.
+
+## Regression Test
+
+I added a regression test in `test/leads.test.js` to check that team-based access is working correctly.
+
+The test creates:
+
+1. An admin user.
+2. A Sales manager.
+3. An Accounts manager.
+4. A Sales lead.
+5. An Accounts lead.
+
+Then it checks the following:
+
+- The Sales manager can see only Sales leads.
+- The Accounts manager can see only Accounts leads.
+- The Sales manager cannot access an Accounts lead using its ID.
+- The Sales manager cannot add notes to an Accounts lead.
+- Trying to add an unauthorized note does not change the database.
+- The admin can still access leads from both teams.
+- The Sales manager can still access leads belonging to their own team.
+
+Before the fix, managers could access leads from other teams because the team restrictions were not properly applied.
+
+After the fix, the API checks the user's role and team before allowing access.
+
+This confirms that team-based access restrictions are now working correctly for both the leads list and individual lead operations.
