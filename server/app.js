@@ -8,11 +8,6 @@ const TEAMS = ['sales', 'accounts'];
 export function createApp({ db, mailer = createMailer(db), clock = () => new Date() } = {}) {
   const app = express();
   app.use(express.json());
-
-  // Counter for the dashboard. Reset when the day changes.
-  let leadsToday = 0;
-  let counterDay = clock().toDateString();
-
   function currentUser(req) {
     const id = Number(req.get('x-user-id'));
     if (!id) return null;
@@ -39,7 +34,6 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
       return res.status(400).json({ error: 'Name, a valid email and a message are required' });
     }
     const leadTeam = TEAMS.includes(team) ? team : 'sales';
-
     await mailer.send({
       to: email,
       subject: 'Thanks for your enquiry',
@@ -50,18 +44,32 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
       .prepare('INSERT INTO leads (name, email, phone, message, team, submission_id) VALUES (?, ?, ?, ?, ?, ?)')
       .run(name.trim(), email.trim(), phone ?? null, message.trim(), leadTeam, submission_id ?? null);
 
-    if (clock().toDateString() !== counterDay) {
-      counterDay = clock().toDateString();
-      leadsToday = 0;
-    }
-    leadsToday += 1;
-
     res.status(201).json({ id: Number(result.lastInsertRowid) });
   });
 
   app.get('/api/stats', (req, res) => {
-    res.json({ leadsToday });
-  });
+  const now = clock();
+  const ist = new Date(
+    now.getTime() + 5.5 * 60 * 60 * 1000
+  );
+  const date = ist.toISOString().slice(0, 10);
+  const start = new Date(
+    `${date}T00:00:00.000+05:30`
+  );
+  const end = new Date(
+    start.getTime() + 86400000
+  );
+  const { count } = db.prepare(`
+    SELECT COUNT(*) AS count
+    FROM leads
+    WHERE created_at >= ?
+      AND created_at < ?
+  `).get(
+    start.toISOString(),
+    end.toISOString()
+  );
+  res.json({ leadsToday: count });
+});
 
   app.get('/api/leads', requireUser, (req, res) => {
     const scope = leadScope(req.user);

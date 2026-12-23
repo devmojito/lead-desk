@@ -46,3 +46,67 @@ This confirms that late-night leads are now included correctly in the next morni
 
 
 
+# Incident 2: Leads today counter sometimes drops back to zero
+
+## Investigation
+
+I checked `server/app.js` to understand how the `/api/stats` API calculates the number of leads received today.
+
+I also checked the production details in `README.md` and found that the application runs on AWS Lambda, where multiple instances can handle requests.
+
+## Root Cause
+
+I found that the daily lead count was stored in a JavaScript variable inside the Express application:
+
+```js
+let leadsToday = 0;
+let counterDay = clock().toDateString();
+```
+
+This worked fine when running the application locally with a single server instance.
+
+However, in production, AWS Lambda can run multiple instances of the application. Each instance has its own memory, so the counter is not shared between them.
+
+Whenever a new instance starts, the counter gets initialized to zero. Because of this, the `/api/stats` API could return different lead counts depending on which instance handled the request.
+
+## Fix
+
+I removed the in-memory counter and its related increment and reset logic.
+
+Now, the `/api/stats` API gets the lead count directly from the SQLite database instead of storing it in a JavaScript variable.
+
+I also updated the date calculation to use India Standard Time (IST).
+
+The API calculates the start and end of the current day in IST and uses the following SQL query:
+
+```sql
+SELECT COUNT(*) AS count
+FROM leads
+WHERE created_at >= ?
+  AND created_at < ?
+```
+
+This makes sure that:
+- Leads created from midnight onwards are counted.
+- Leads created before the next midnight are included.
+- Leads created at midnight on the next day are not counted in today's total.
+
+Now SQLite acts as the main source for the lead count, so all application instances get the same result.
+
+## Regression Test
+
+I added a regression test in `test/leads.test.js` to check this issue.
+
+The test performs the following steps:
+
+1. Creates a shared in-memory SQLite database and starts the first Express application instance.
+2. Creates a few leads using the first instance.
+3. Sets their `created_at` timestamps to known times within the current IST day.
+4. Starts a second Express application instance using the same database.
+5. Calls `/api/stats` from both instances and checks whether they return the same lead count.
+
+Before the fix, the first instance had the correct count, but the second instance started with zero because its in-memory counter was new.
+
+After the fix, both instances get the count directly from SQLite and return the same expected result.
+
+This confirms that the daily lead count now works correctly even when multiple application instances are running.
