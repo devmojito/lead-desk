@@ -1,4 +1,4 @@
-import { openDb, migrate } from './db.js';
+import { migrate, openDb } from './db.js';
 
 const db = openDb(process.env.DB_PATH || 'data/lead-desk.db');
 migrate(db);
@@ -15,10 +15,23 @@ const users = [
   [4, 'Kabir Singh', 'kabir@leaddesk.example', 'member', 'sales'],
   [5, 'Neha Iyer', 'neha@leaddesk.example', 'member', 'accounts'],
 ];
-const insertUser = db.prepare('INSERT INTO users (id, name, email, role, team) VALUES (?, ?, ?, ?, ?)');
+const insertUser = db.prepare(
+  'INSERT INTO users (id, name, email, role, team) VALUES (?, ?, ?, ?, ?)',
+);
 for (const u of users) insertUser.run(...u);
 
-const firstNames = ['Aarav', 'Diya', 'Ishaan', 'Kavya', 'Rohan', 'Sara', 'Vikram', 'Zoya', 'Arjun', 'Anika'];
+const firstNames = [
+  'Aarav',
+  'Diya',
+  'Ishaan',
+  'Kavya',
+  'Rohan',
+  'Sara',
+  'Vikram',
+  'Zoya',
+  'Arjun',
+  'Anika',
+];
 const lastNames = ['Kapoor', 'Nair', 'Joshi', 'Desai', 'Bose', 'Reddy', 'Malhotra', 'Pillai'];
 const messages = [
   'Looking for a quote on a website redesign.',
@@ -32,7 +45,9 @@ const messages = [
 const insertLead = db.prepare(
   'INSERT INTO leads (name, email, phone, message, team, owner_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
 );
-const insertNote = db.prepare('INSERT INTO notes (lead_id, author_id, body, created_at) VALUES (?, ?, ?, ?)');
+const insertNote = db.prepare(
+  'INSERT INTO notes (lead_id, author_id, body, content, created_at) VALUES (?, ?, ?, ?, ?)',
+);
 
 const now = Date.now();
 for (let i = 0; i < 400; i++) {
@@ -51,7 +66,8 @@ for (let i = 0; i < 400; i++) {
     created,
   );
   for (let n = 0; n < i % 3; n++) {
-    insertNote.run(lastInsertRowid, team === 'sales' ? 2 : 3, `Follow-up ${n + 1}: called, waiting on a reply.`, created);
+    const note = `Follow-up ${n + 1}: called, waiting on a reply.`;
+    insertNote.run(lastInsertRowid, team === 'sales' ? 2 : 3, note, note, created);
   }
 }
 

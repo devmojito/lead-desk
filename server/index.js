@@ -1,5 +1,5 @@
-import { openDb, migrate } from './db.js';
 import { createApp } from './app.js';
+import { migrate, openDb } from './db.js';
 
 const db = openDb(process.env.DB_PATH || 'data/lead-desk.db');
 migrate(db);

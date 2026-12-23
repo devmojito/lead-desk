@@ -4,7 +4,11 @@ export function createMailer(db, { delayMs = 25 } = {}) {
   return {
     async send({ to, subject, body }) {
       await new Promise((resolve) => setTimeout(resolve, delayMs));
-      db.prepare('INSERT INTO outbox (to_addr, subject, body) VALUES (?, ?, ?)').run(to, subject, body);
+      db.prepare('INSERT INTO outbox (to_addr, subject, body) VALUES (?, ?, ?)').run(
+        to,
+        subject,
+        body,
+      );
     },
   };
 }

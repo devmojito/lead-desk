@@ -1,6 +1,6 @@
-import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { startTestServer, addUser } from './helpers.js';
+import { test } from 'node:test';
+import { addUser, startTestServer } from './helpers.js';
 
 test('health check responds', async () => {
   const t = await startTestServer();
@@ -32,7 +32,10 @@ test('enquiry form rejects a missing email', async () => {
 test('admin can list leads', async () => {
   const t = await startTestServer();
   addUser(t.db, { id: 1, role: 'admin', team: 'sales' });
-  await t.request('/api/leads', { method: 'POST', body: { name: 'A', email: 'a@mail.example', message: 'Hi' } });
+  await t.request('/api/leads', {
+    method: 'POST',
+    body: { name: 'A', email: 'a@mail.example', message: 'Hi' },
+  });
   const res = await t.request('/api/leads', { userId: 1 });
   assert.equal(res.status, 200);
   assert.equal(res.body.length, 1);
