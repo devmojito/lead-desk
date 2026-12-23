@@ -110,3 +110,65 @@ Before the fix, the first instance had the correct count, but the second instanc
 After the fix, both instances get the count directly from SQLite and return the same expected result.
 
 This confirms that the daily lead count now works correctly even when multiple application instances are running.
+
+
+
+# Incident 3: Leads list takes several seconds to load
+
+## Investigation
+
+I checked `server/app.js` and looked into how the GET `/api/leads` API fetches the leads list.
+
+I found that the API was first fetching all leads and then running separate database queries for each lead to get the owner's name and the number of notes.
+
+I also checked the production details in `README.md` and found that each database query takes around 10 ms because the hosted SQLite database requires a network request.
+
+## Root Cause
+
+The main issue was an N+1 query problem.
+
+For every lead, the API was running additional queries:
+
+- One query to get the owner's name (if the lead had an owner).
+- Another query to get the total number of notes.
+
+So, if there were hundreds of leads, the API had to execute hundreds of extra database queries.
+
+Since every query takes some time in production, this made the leads list slow to load and sometimes took several seconds.
+
+## Fix
+
+I updated the SQL query to fetch the lead details, owner names, and notes count together instead of running separate queries for every lead.
+
+I used `LEFT JOIN` and an aggregated subquery to achieve this.
+
+The updated query now:
+
+- Gets the owner's name using `LEFT JOIN`.
+- Calculates the total notes for each lead using `GROUP BY lead_id`.
+- Uses `COALESCE` to return `0` when a lead has no notes.
+- Keeps the existing access rules and newest-first sorting.
+
+I also added a new migration file named `004_lead_list_indexes.sql` to create indexes for lead creation dates, team-based listing, and note lookups.
+
+Now the API can fetch all the required lead information using a single database query instead of making multiple queries for every lead.
+
+## Regression Test
+
+I added a regression test in `test/leads.test.js` to make sure the issue is fixed.
+
+The test performs the following steps:
+
+1. Creates an in-memory SQLite database.
+2. Creates an admin user and four leads.
+3. Adds different numbers of notes to each lead.
+4. Tracks how many database queries are executed.
+5. Calls the leads API through Express.
+6. Checks that the owner names and notes counts are correct.
+7. Checks that only two database queries are executed: one to get the current user and one to fetch the complete leads list.
+
+Before the fix, the API executed extra queries for individual leads, so the query-count test would fail.
+
+After the fix, the API returns all the required information using only two database queries.
+
+This confirms that the N+1 query issue has been fixed and the leads list no longer needs to execute hundreds of unnecessary queries.

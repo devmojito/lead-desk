@@ -28,25 +28,32 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
   });
 
   // Public enquiry form.
-  app.post('/api/leads', async (req, res) => {
-    const { name, email, phone, message, team, submission_id } = req.body ?? {};
-    if (!name?.trim() || !email?.includes('@') || !message?.trim()) {
-      return res.status(400).json({ error: 'Name, a valid email and a message are required' });
-    }
-    const leadTeam = TEAMS.includes(team) ? team : 'sales';
-    await mailer.send({
-      to: email,
-      subject: 'Thanks for your enquiry',
-      body: `Hi ${name.trim()}, thanks for getting in touch. Our ${leadTeam} team will reply shortly.`,
-    });
+app.get('/api/leads', requireUser, (req, res) => {
+  const scope = leadScope(req.user);
+  const leads = db
+    .prepare(`
+      SELECT
+        leads.*,
+        users.name AS owner_name,
+        COALESCE(note_counts.notes_count, 0) AS notes_count
+      FROM leads
+      LEFT JOIN users
+        ON users.id = leads.owner_id
+      LEFT JOIN (
+        SELECT
+          lead_id,
+          COUNT(*) AS notes_count
+        FROM notes
+        GROUP BY lead_id
+      ) AS note_counts
+        ON note_counts.lead_id = leads.id
+      WHERE ${scope.where}
+      ORDER BY leads.created_at DESC
+    `)
+    .all(...scope.params);
 
-    const result = db
-      .prepare('INSERT INTO leads (name, email, phone, message, team, submission_id) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(name.trim(), email.trim(), phone ?? null, message.trim(), leadTeam, submission_id ?? null);
-
-    res.status(201).json({ id: Number(result.lastInsertRowid) });
-  });
-
+  res.json(leads);
+});
   app.get('/api/stats', (req, res) => {
   const now = clock();
   const ist = new Date(

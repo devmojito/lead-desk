@@ -164,3 +164,107 @@ test('incident 2: leads today count remains consistent across Express instances'
     db.close();
   }
 });
+
+
+test('incident 3: leads list loads all details without N+1 queries', async () => {
+  const rawDb = openDb(':memory:');
+  migrate(rawDb);
+  addUser(rawDb, {
+    id: 1,
+    role: 'admin',
+    team: 'sales',
+  });
+  const executedQueries = [];
+  // Track database query executions.
+  const db = {
+    prepare(sql) {
+      const statement = rawDb.prepare(sql);
+      return {
+        get(...params) {
+          executedQueries.push(sql);
+          return statement.get(...params);
+        },
+        all(...params) {
+          executedQueries.push(sql);
+          return statement.all(...params);
+        },
+        run(...params) {
+          executedQueries.push(sql);
+          return statement.run(...params);
+        },
+      };
+    },
+  };
+  const app = createApp({
+    db,
+    mailer: { async send() {} },
+  });
+  const server = await new Promise((resolve) => {
+    const instance = app.listen(0, () => resolve(instance));
+  });
+  try {
+    // Create four leads with different note counts.
+    const leadIds = [];
+    for (let i = 1; i <= 4; i += 1) {
+      const result = rawDb.prepare(`
+        INSERT INTO leads (
+          name, email, message, team, owner_id
+        )
+        VALUES (?, ?, ?, ?, ?)
+      `).run(
+        `Lead ${i}`,
+        `lead${i}@test.example`,
+        'Test message',
+        'sales',
+        1,
+      );
+      leadIds.push(Number(result.lastInsertRowid));
+    }
+    // Add notes: 2, 0, 1 and 3 respectively.
+    const insertNote = rawDb.prepare(`
+      INSERT INTO notes (lead_id, author_id, body, content)
+      VALUES (?, ?, ?, ?)
+    `);
+    const noteCounts = [2, 0, 1, 3];
+    for (let i = 0; i < leadIds.length; i += 1) {
+      for (let j = 0; j < noteCounts[i]; j += 1) {
+        insertNote.run(
+          leadIds[i],
+          1,
+          `Note ${j + 1}`,
+          `Note ${j + 1}`,
+        );
+      }
+    }
+    executedQueries.length = 0;
+    const response = await fetch(
+      `http://127.0.0.1:${server.address().port}/api/leads`,
+      {
+        headers: {
+          'x-user-id': '1',
+        },
+      },
+    );
+    assert.equal(response.status, 200);
+    const leads = await response.json();
+    assert.equal(leads.length, 4);
+    const byName = Object.fromEntries(
+      leads.map((lead) => [lead.name, lead]),
+    );
+    assert.equal(byName['Lead 1'].owner_name, 'User 1');
+    assert.equal(byName['Lead 1'].notes_count, 2);
+    assert.equal(byName['Lead 2'].notes_count, 0);
+    assert.equal(byName['Lead 3'].notes_count, 1);
+    assert.equal(byName['Lead 4'].notes_count, 3);
+    // One query loads the current user.
+    // One query loads all leads and their details.
+    assert.equal(
+      executedQueries.length,
+      2,
+      `Expected 2 database queries, got ${executedQueries.length}`,
+    );
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    rawDb.close();
+  }
+});
