@@ -247,3 +247,108 @@ Before the fix, managers could access leads from other teams because the team re
 After the fix, the API checks the user's role and team before allowing access.
 
 This confirms that team-based access restrictions are now working correctly for both the leads list and individual lead operations.
+
+
+
+
+
+# Incident 5: Notes appear empty after the database migration
+
+## Investigation
+
+I inspected the database migrations, especially
+`002_notes.sql` and `003_notes_content.sql`.
+
+I found that the original notes table stored note text
+in the `body` column.
+
+In migration `003_notes_content.sql`, a new `content`
+column was added to store the note content.
+
+I also checked the database migration runner in
+`server/db.js` to understand how previously applied
+migrations are handled.
+
+## Root Cause
+
+The problem was in the UPDATE statement inside
+`003_notes_content.sql`.
+
+The original query was:
+
+```sql
+UPDATE notes
+SET content = body
+WHERE content IS NOT NULL;
+```
+
+When SQLite adds a new nullable column using
+`ALTER TABLE`, existing records receive NULL values
+in that column.
+
+Therefore, the condition `content IS NOT NULL`
+excluded all existing notes from the update.
+
+As a result, the existing note text remained in
+the `body` column while the new `content` column
+was left empty.
+
+## Fix
+
+I did not modify `003_notes_content.sql` because
+this migration had already been applied in production.
+
+Instead, I created a new migration:
+
+`005_backfill_note_content.sql`
+
+The migration uses:
+
+```sql
+UPDATE notes
+SET content = body
+WHERE content IS NULL OR content = '';
+```
+
+This restores existing note content without
+overwriting content that is already populated.
+
+I also updated the lead details API to read from
+the new `content` column with a fallback to the
+original `body` column.
+
+Finally, I updated the add-note API to save new
+notes into both columns so that the existing
+application remains compatible with both fields.
+
+## Regression Test
+
+I updated the Incident 5 regression test in
+`test/leads.test.js`.
+
+The test simulates a production database where
+migrations 001 to 004 have already been applied.
+
+It creates existing notes with:
+
+1. NULL content.
+2. Empty content.
+3. Already populated content.
+
+Then it runs the pending migration and verifies:
+
+- NULL content is restored from body.
+- Empty content is restored from body.
+- Existing populated content is preserved.
+- Original body values remain unchanged.
+- Running migrations again does not modify the data.
+
+Before the fix, the migration failed to populate
+the content column.
+
+After the fix, the regression test confirms that
+existing note content is restored correctly.
+
+This ensures that applying the new migration
+does not result in existing customer notes
+being lost from the new content field.

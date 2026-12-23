@@ -118,9 +118,17 @@ export function createApp({
     if (!lead) return res.status(404).json({ error: "Lead not found" });
     const notes = db
       .prepare(
-        `SELECT notes.id, notes.content AS text, notes.created_at, users.name AS author
-       FROM notes JOIN users ON users.id = notes.author_id
-       WHERE notes.lead_id = ? ORDER BY notes.created_at`,
+        `
+  SELECT
+    notes.id,
+    COALESCE(NULLIF(notes.content, ''), notes.body) AS text,
+    notes.created_at,
+    users.name AS author
+  FROM notes
+  JOIN users ON users.id = notes.author_id
+  WHERE notes.lead_id = ?
+  ORDER BY notes.created_at
+`,
       )
       .all(lead.id);
 
@@ -144,9 +152,12 @@ export function createApp({
     if (!lead) return res.status(404).json({ error: "Lead not found" });
     const result = db
       .prepare(
-        "INSERT INTO notes (lead_id, author_id, body, content) VALUES (?, ?, ?, ?)",
+        `
+INSERT INTO notes (lead_id, author_id, body, content)
+VALUES (?, ?, ?, ?)
+`,
       )
-      .run(lead.id, req.user.id, text, text);
+     .run(lead.id, req.user.id, text, text);
     res.status(201).json({ id: Number(result.lastInsertRowid) });
   });
 

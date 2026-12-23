@@ -165,7 +165,6 @@ test('incident 2: leads today count remains consistent across Express instances'
   }
 });
 
-
 test('incident 3: leads list loads all details without N+1 queries', async () => {
   const rawDb = openDb(':memory:');
   migrate(rawDb);
@@ -269,9 +268,6 @@ test('incident 3: leads list loads all details without N+1 queries', async () =>
   }
 });
 
-
-
-
 test('incident 4: managers can only access leads belonging to their team', async () => {
   const t = await startTestServer();
   try {
@@ -368,3 +364,97 @@ test('incident 4: managers can only access leads belonging to their team', async
     await t.close();
   }
 });
+
+
+test('incident 5: migration restores existing note content', () => {
+  const db = openDb(':memory:');
+  try {
+    // Simulate a production database where migrations 001-004
+    // have already been applied.
+    db.exec(`
+      CREATE TABLE schema_migrations (
+        name TEXT PRIMARY KEY,
+        applied_at TEXT NOT NULL
+      );
+      INSERT INTO schema_migrations (name, applied_at)
+      VALUES
+        ('001_init.sql', '2026-12-20T00:00:00.000Z'),
+        ('002_notes.sql', '2026-12-20T00:00:00.000Z'),
+        ('003_notes_content.sql', '2026-12-20T00:00:00.000Z'),
+        ('004_lead_list_indexes.sql', '2026-12-20T00:00:00.000Z');
+      CREATE TABLE notes (
+        id INTEGER PRIMARY KEY,
+        lead_id INTEGER NOT NULL,
+        author_id INTEGER NOT NULL,
+        body TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        content TEXT
+      );
+    `);
+    const insertNote = db.prepare(`
+      INSERT INTO notes (id, lead_id, author_id, body, created_at, content)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `);
+    // Existing notes with missing content.
+    insertNote.run(
+      1, 10, 1,
+      'First existing customer note',
+      '2026-12-20T10:00:00.000Z',
+      null
+    );
+    insertNote.run(
+      2, 11, 1,
+      'Second existing customer note',
+      '2026-12-20T11:00:00.000Z',
+      ''
+    );
+    // A note that already has content must remain unchanged.
+    insertNote.run(
+      3, 12, 1,
+      'Original note body',
+      '2026-12-20T12:00:00.000Z',
+      'Existing formatted note'
+    );
+    // Apply the new migration.
+    const applied = migrate(db);
+    assert.deepEqual(applied, [
+      '005_backfill_note_content.sql',
+    ]);
+    const notes = db.prepare(`
+      SELECT id, body, content
+      FROM notes
+      ORDER BY id
+    `).all();
+    assert.equal(notes.length, 3);
+    // NULL content is restored from body.
+    assert.equal(
+      notes[0].content,
+      'First existing customer note'
+    );
+    // Empty content is also restored.
+    assert.equal(
+      notes[1].content,
+      'Second existing customer note'
+    );
+    // Existing content is preserved.
+    assert.equal(
+      notes[2].content,
+      'Existing formatted note'
+    );
+    // Original body values remain unchanged.
+    assert.equal(
+      notes[0].body,
+      'First existing customer note'
+    );
+
+    assert.equal(
+      notes[1].body,
+      'Second existing customer note'
+    );
+    // Migration must not execute again.
+    assert.deepEqual(migrate(db), []);
+  } finally {
+    db.close();
+  }
+});
+
