@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { startTestServer, addUser } from './helpers.js';
+import { openDb, migrate } from '../server/db.js';
+import { runDigest } from '../server/lib/digest.js';
 
 test('health check responds', async () => {
   const t = await startTestServer();
@@ -37,4 +39,58 @@ test('admin can list leads', async () => {
   assert.equal(res.status, 200);
   assert.equal(res.body.length, 1);
   await t.close();
+});
+
+
+test('incident 1: digest includes leads received at the end of the previous IST day', async () => {
+  const db = openDb(':memory:');
+  migrate(db);
+
+  // 23:59:59.999 IST on December 22.
+  db.prepare(
+    `INSERT INTO leads (name, email, message, team, created_at)
+     VALUES (?, ?, ?, ?, ?)`,
+  ).run(
+    'Late Night Lead',
+    'late@test.example',
+    'Test message',
+    'sales',
+    '2026-12-22T18:29:59.999Z',
+  );
+
+  // Exactly 00:00 IST on December 23.
+  db.prepare(
+    `INSERT INTO leads (name, email, message, team, created_at)
+     VALUES (?, ?, ?, ?, ?)`,
+  ).run(
+    'Next Day Lead',
+    'next@test.example',
+    'Test message',
+    'sales',
+    '2026-12-22T18:30:00.000Z',
+  );
+
+  let sentMessage;
+
+  const mailer = {
+    async send(message) {
+      sentMessage = message;
+    },
+  };
+
+  // 09:00 AM IST on December 23.
+  const result = await runDigest(
+    db,
+    mailer,
+    new Date('2026-12-23T03:30:00.000Z'),
+  );
+
+  assert.equal(result.date, '2026-12-22');
+  assert.equal(result.count, 1);
+  assert.equal(result.leads[0].name, 'Late Night Lead');
+
+  assert.match(sentMessage.body, /Late Night Lead/);
+  assert.doesNotMatch(sentMessage.body, /Next Day Lead/);
+
+  db.close();
 });
