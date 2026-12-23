@@ -352,3 +352,103 @@ existing note content is restored correctly.
 This ensures that applying the new migration
 does not result in existing customer notes
 being lost from the new content field.
+
+
+
+
+# Incident 6: Duplicate leads and duplicate thank-you messages
+
+## Investigation
+
+I inspected the enquiry form in `web/src/EnquiryForm.jsx`,
+the lead creation API in `server/app.js`, and the database
+schema in `server/migrations/001_init.sql`.
+
+I found that the frontend already generates a unique
+submission ID using `crypto.randomUUID()`.
+
+It also sends this ID with every enquiry form submission.
+
+However, the database only stored the submission ID.
+It did not enforce uniqueness.
+
+I also checked the production notes in README.md.
+
+The application runs on multiple AWS Lambda instances,
+and mobile users sometimes tap the Send button more than
+once when their internet connection is slow.
+
+This helped identify a concurrency issue.
+
+## Root Cause
+
+The database had a `submission_id` column, but there was
+no unique constraint or unique index on that column.
+
+When a customer submitted the same enquiry twice,
+both requests could reach the API.
+
+Since there was no database-level protection, both
+requests could insert a new lead.
+
+Each successful request could also send a thank-you
+message.
+
+A duplicate check implemented only in JavaScript would
+not solve the problem because multiple Lambda instances
+can process requests simultaneously.
+
+## Fix
+
+I created a new database migration:
+
+`006_unique_lead_submission_id.sql`
+
+The migration creates a unique partial index on
+`leads.submission_id`.
+
+This ensures that the same non-empty submission ID
+cannot be inserted more than once.
+
+I also added the missing POST `/api/leads` endpoint
+to `server/app.js`.
+
+The API now:
+
+1. Validates the enquiry form fields.
+2. Requires a submission ID.
+3. Inserts the lead into the database.
+4. If the submission ID already exists, returns the
+   existing lead instead of creating another one.
+5. Sends the thank-you message only after a successful
+   new lead insertion.
+
+The database unique index provides protection even
+when multiple application instances receive the same
+submission simultaneously.
+
+## Regression Test
+
+I added a regression test in `test/leads.test.js`.
+
+The test sends two requests simultaneously using
+the same submission ID.
+
+It verifies that:
+
+- The first request creates a lead.
+- The second request returns the existing lead.
+- Both responses contain the same lead ID.
+- Only one lead exists in the database.
+- Only one thank-you message is written to the outbox.
+
+Before the fix, duplicate requests could create
+multiple leads and thank-you messages.
+
+After the fix, the database prevents duplicate
+submissions and the API sends the thank-you message
+only for the request that successfully creates
+the lead.
+
+This confirms that duplicate enquiry submissions
+are handled safely, including concurrent requests.

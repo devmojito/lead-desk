@@ -458,3 +458,79 @@ test('incident 5: migration restores existing note content', () => {
   }
 });
 
+
+test('enquiry form creates a lead and sends a thank-you email', async () => {
+  const t = await startTestServer();
+
+  const res = await t.request('/api/leads', {
+    method: 'POST',
+    body: {
+      name: 'Test Person',
+      email: 'test@mail.example',
+      message: 'Hello',
+      submission_id: 'test-submission-001',
+    },
+  });
+
+  assert.equal(res.status, 201);
+  assert.equal(t.db.prepare('SELECT COUNT(*) AS n FROM leads').get().n, 1);
+  assert.equal(t.db.prepare('SELECT COUNT(*) AS n FROM outbox').get().n, 1);
+
+  await t.close();
+});
+
+
+test('incident 6: duplicate submissions create only one lead and thank-you email', async () => {
+  const t = await startTestServer();
+
+  try {
+    const submission = {
+      name: 'Prince',
+      email: 'prince@mail.example',
+      message: 'I am interested in your services.',
+      team: 'sales',
+      submission_id: 'duplicate-test-001',
+    };
+
+    // Simulate two requests arriving almost simultaneously
+    // because a customer taps Send twice on a slow connection.
+    const [first, second] = await Promise.all([
+      t.request('/api/leads', {
+        method: 'POST',
+        body: submission,
+      }),
+      t.request('/api/leads', {
+        method: 'POST',
+        body: submission,
+      }),
+    ]);
+
+    // One request creates the lead.
+    assert.equal(first.status, 201);
+    assert.equal(first.body.duplicate, false);
+
+    // The other request receives the existing lead.
+    assert.equal(second.status, 200);
+    assert.equal(second.body.duplicate, true);
+
+    // Both responses refer to the same lead.
+    assert.equal(first.body.id, second.body.id);
+
+    // Only one lead should exist.
+    const leadCount = t.db
+      .prepare('SELECT COUNT(*) AS n FROM leads')
+      .get().n;
+
+    assert.equal(leadCount, 1);
+
+    // Only one thank-you email should be created.
+    const emailCount = t.db
+      .prepare('SELECT COUNT(*) AS n FROM outbox')
+      .get().n;
+
+    assert.equal(emailCount, 1);
+
+  } finally {
+    await t.close();
+  }
+});

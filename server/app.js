@@ -82,25 +82,96 @@ export function createApp({
     res.json({ leadsToday: count });
   });
 
-  app.get("/api/leads", requireUser, (req, res) => {
-    const scope = leadScope(req.user);
-    const leads = db
-      .prepare(
-        `SELECT * FROM leads WHERE ${scope.where} ORDER BY created_at DESC`,
-      )
-      .all(...scope.params);
+  // Public enquiry form.
+  app.post("/api/leads", async (req, res) => {
+    const {
+      name,
+      email,
+      phone,
+      message,
+      team = "sales",
+      submission_id: submissionId,
+    } = req.body ?? {};
 
-    const rows = leads.map((lead) => {
-      const owner = lead.owner_id
-        ? db.prepare("SELECT name FROM users WHERE id = ?").get(lead.owner_id)
-        : null;
-      const { count } = db
-        .prepare("SELECT COUNT(*) AS count FROM notes WHERE lead_id = ?")
-        .get(lead.id);
-      return { ...lead, owner_name: owner?.name ?? null, notes_count: count };
+    if (!name?.trim() || !email?.trim() || !message?.trim()) {
+      return res.status(400).json({
+        error: "Name, email and message are required",
+      });
+    }
+
+    if (typeof submissionId !== "string" || !submissionId.trim()) {
+      return res.status(400).json({
+        error: "Submission ID is required",
+      });
+    }
+
+    if (!TEAMS.includes(team)) {
+      return res.status(400).json({
+        error: "Invalid team",
+      });
+    }
+
+    const id = submissionId.trim();
+
+    let result;
+
+    try {
+      result = db
+        .prepare(
+          `
+        INSERT INTO leads (
+          name,
+          email,
+          phone,
+          message,
+          team,
+          submission_id
+        )
+        VALUES (?, ?, ?, ?, ?, ?)
+      `,
+        )
+        .run(
+          name.trim(),
+          email.trim(),
+          phone?.trim() || null,
+          message.trim(),
+          team,
+          id,
+        );
+    } catch (err) {
+      // Another request may have inserted this submission first.
+      const existing = db
+        .prepare(
+          `
+        SELECT id
+        FROM leads
+        WHERE submission_id = ?
+      `,
+        )
+        .get(id);
+
+      if (existing) {
+        return res.status(200).json({
+          id: existing.id,
+          duplicate: true,
+        });
+      }
+
+      throw err;
+    }
+
+    // Only the request that successfully inserted the lead
+    // is allowed to send the thank-you message.
+    await mailer.send({
+      to: email.trim(),
+      subject: "Thank you for contacting us",
+      body: `Hi ${name.trim()}, thank you for contacting us. We will be in touch.`,
     });
 
-    res.json(rows);
+    return res.status(201).json({
+      id: Number(result.lastInsertRowid),
+      duplicate: false,
+    });
   });
 
   app.get("/api/leads/:id", requireUser, (req, res) => {
@@ -157,7 +228,7 @@ INSERT INTO notes (lead_id, author_id, body, content)
 VALUES (?, ?, ?, ?)
 `,
       )
-     .run(lead.id, req.user.id, text, text);
+      .run(lead.id, req.user.id, text, text);
     res.status(201).json({ id: Number(result.lastInsertRowid) });
   });
 
