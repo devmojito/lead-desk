@@ -37,6 +37,7 @@ export function createApp({
   // Public enquiry form.
   app.post("/api/leads", async (req, res) => {
     const { name, email, phone, message, team, submission_id } = req.body ?? {};
+
     if (!name?.trim() || !email?.includes("@") || !message?.trim()) {
       return res
         .status(400)
@@ -44,11 +45,14 @@ export function createApp({
     }
     const leadTeam = TEAMS.includes(team) ? team : "sales";
 
-    await mailer.send({
-      to: email,
-      subject: "Thanks for your enquiry",
-      body: `Hi ${name.trim()}, thanks for getting in touch. Our ${leadTeam} team will reply shortly.`,
-    });
+    // The browser keeps the same ID when retrying a submission. Check it before
+    // sending email so a repeated request cannot create another lead or email.
+    if (typeof submission_id === "string" && submission_id.trim()) {
+      const existing = db
+        .prepare("SELECT id FROM leads WHERE submission_id = ?")
+        .get(submission_id);
+      if (existing) return res.json({ id: existing.id, duplicate: true });
+    }
 
     const result = db
       .prepare(
@@ -60,9 +64,17 @@ export function createApp({
         phone ?? null,
         message.trim(),
         leadTeam,
-        submission_id ?? null,
+        typeof submission_id === "string" && submission_id.trim()
+          ? submission_id
+          : null,
         clock().toISOString(),
       );
+
+    await mailer.send({
+      to: email,
+      subject: "Thanks for your enquiry",
+      body: `Hi ${name.trim()}, thanks for getting in touch. Our ${leadTeam} team will reply shortly.`,
+    });
 
     res.status(201).json({ id: Number(result.lastInsertRowid) });
   });
@@ -80,21 +92,27 @@ export function createApp({
     const scope = leadScope(req.user);
     const leads = db
       .prepare(
-        `SELECT * FROM leads WHERE ${scope.where} ORDER BY created_at DESC`,
+        `
+        SELECT
+          leads.*,
+          owner.name AS owner_name,
+          COALESCE(note_counts.notes_count, 0) AS notes_count
+        FROM leads
+        LEFT JOIN users AS owner
+          ON owner.id = leads.owner_id
+        LEFT JOIN (
+          SELECT lead_id, COUNT(*) AS notes_count
+          FROM notes
+          GROUP BY lead_id
+        ) AS note_counts
+          ON note_counts.lead_id = leads.id
+        WHERE ${scope.where}
+        ORDER BY leads.created_at DESC
+      `,
       )
       .all(...scope.params);
 
-    const rows = leads.map((lead) => {
-      const owner = lead.owner_id
-        ? db.prepare("SELECT name FROM users WHERE id = ?").get(lead.owner_id)
-        : null;
-      const { count } = db
-        .prepare("SELECT COUNT(*) AS count FROM notes WHERE lead_id = ?")
-        .get(lead.id);
-      return { ...lead, owner_name: owner?.name ?? null, notes_count: count };
-    });
-
-    res.json(rows);
+    res.json(leads);
   });
 
   app.get("/api/leads/:id", requireUser, (req, res) => {
@@ -105,7 +123,7 @@ export function createApp({
 
     const notes = db
       .prepare(
-        `SELECT notes.id, notes.content AS text, notes.created_at, users.name AS author
+        `SELECT notes.id, COALESCE(notes.content, notes.body) AS text, notes.created_at, users.name AS author
          FROM notes JOIN users ON users.id = notes.author_id
          WHERE notes.lead_id = ? ORDER BY notes.created_at`,
       )
